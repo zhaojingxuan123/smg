@@ -609,9 +609,10 @@ const fn refused_order(order: QueueOrder, ages: bool) -> Option<(&'static str, &
             "best-fit",
             "a built order: no build has `best-fit` yet, write `fifo` or `first-fit`",
         )),
+        QueueOrder::SmallestFirst if ages => None,
         QueueOrder::SmallestFirst => Some((
             "smallest-first",
-            "a built order: no build has `smallest-first` yet, write `fifo` or `first-fit`",
+            "an order of a queue with no `starvation_threshold_ms`: state one, or write `fifo`",
         )),
         QueueOrder::TenantFair => Some((
             "tenant-fair",

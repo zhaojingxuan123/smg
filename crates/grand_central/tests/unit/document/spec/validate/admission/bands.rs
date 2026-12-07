@@ -308,13 +308,39 @@ fn a_queues_order_but_fifo_needs_its_threshold() {
     assert!(written(&unordered)[0].get("order").is_none());
 }
 
-/// Three orders are listed and not built. The reader takes each word, and
+/// `smallest-first` stands as `first-fit` does. It lets a ticket pass an
+/// earlier one, so it is taken only beside the queue's threshold, and the
+/// document writes the word back. With no threshold it is refused at the
+/// same field, in `first-fit`'s own words.
+#[test]
+fn a_queue_states_smallest_first_beside_its_threshold() {
+    let ordered = |order: &str, starves: Option<u32>| {
+        let mut words = json!({ "order": order });
+        if let Some(starves) = starves {
+            words["starvation_threshold_ms"] = json!(starves);
+        }
+        queues(json!([queue_with(json!({ "min": 0, "max": 0 }), words)]))
+    };
+    let by_size = ordered("smallest-first", Some(500));
+    assert!(by_size.validate().is_ok());
+    assert_eq!(listed(&by_size)[0].order, Some(QueueOrder::SmallestFirst));
+    assert_eq!(written(&by_size)[0]["order"], "smallest-first");
+
+    let path = "admissions.held.scheduler.queues[0].order";
+    let unaged = ordered("smallest-first", None);
+    assert_eq!(refused_field(&unaged), bad(path, "smallest-first"));
+    let words = refusal(&unaged).to_string();
+    let fitted = refusal(&ordered("first-fit", None)).to_string();
+    assert_eq!(words, fitted.replace("first-fit", "smallest-first"));
+}
+
+/// Two orders are listed and not built. The reader takes each word, and
 /// the validator refuses it in words that name it, beside a threshold or
 /// with none. A word that is no order at all is the reader's refusal.
 #[test]
 fn an_order_that_no_build_has_is_refused_by_its_name() {
     let path = "admissions.held.scheduler.queues[0].order";
-    for order in ["best-fit", "smallest-first", "tenant-fair"] {
+    for order in ["best-fit", "tenant-fair"] {
         for starves in [None, Some(500)] {
             let mut words = json!({ "order": order });
             if let Some(starves) = starves {

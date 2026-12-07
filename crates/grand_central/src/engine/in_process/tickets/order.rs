@@ -17,7 +17,8 @@ use std::{
 
 use rustc_hash::FxHashMap;
 
-use super::{Asked, Room, Stands, Ticket};
+use super::{smallest_first::BySize, Asked, Room, Stands, Ticket};
+use crate::engine::framework::admission::Part;
 
 /// A waiting ticket's place in its model's order: its band, the higher
 /// first, then its number.
@@ -39,14 +40,22 @@ pub(super) type Asks = (i32, Instant, Duration);
 /// waits no more ([`Self::keep_waiting`]). There is no other way in or
 /// out. Each one is handed the request or the ticket's record. All but
 /// [`Self::leave_first`] come through [`Self::joined`] or [`Self::left`]:
-/// an order that keeps data of its own beside the arrivals turns it in
-/// those two and in [`Self::leave_first`], and it stands in step. The
-/// order keeps none today, so each checks its record in a debug build
-/// and runs nothing else: a ticket pays nothing for them.
+/// each of the three checks its record in a debug build and runs nothing
+/// else.
+///
+/// `smallest-first` keeps a second order here ([`BySize`]). A ticket of
+/// such a band is filed by its size behind its join, under the same hold
+/// of the file's lock ([`Self::sized`]): a filing under a document whose
+/// entries all say `fifo` reads nothing for it. It leaves by size at
+/// every way out ([`BySize::leaves`], [`BySize::leaves_first`]): one test
+/// there is all that a ticket of any other order pays.
 #[derive(Debug, Default)]
 pub(super) struct Order {
     /// The tickets by band and arrival.
     arrivals: BTreeSet<Key>,
+    /// The tickets that wait under `smallest-first`, by band and size:
+    /// none under any other order.
+    by_size: BySize,
 }
 
 impl Order {
@@ -82,6 +91,7 @@ impl Order {
     /// The ticket of `key` leaves the order: `ticket` is its record.
     #[inline(always)]
     pub(super) fn leave(&mut self, key: &Key, ticket: &Ticket) {
+        self.by_size.leaves(key, Some(ticket));
         self.arrivals.remove(key);
         Self::left(key, Some(ticket));
     }
@@ -93,10 +103,12 @@ impl Order {
     /// build changed how the compiler lays the loop of a turn, and each
     /// turn paid five instructions, counted with Callgrind. So the record
     /// is checked here, in a debug build alone, as [`Self::left`] checks
-    /// it. An order that keeps data of its own turns it here too, and
-    /// counts a turn again.
+    /// it. The second order reads the first key where it stands, ahead of
+    /// the removal ([`BySize::leaves_first`]): no build but a debug one
+    /// reads what the removal returns.
     #[inline(always)]
     pub(super) fn leave_first(&mut self, ticket: Option<&Ticket>) {
+        self.by_size.leaves_first(&self.arrivals, ticket);
         let first = self.arrivals.pop_first();
         debug_assert!(
             first.is_none_or(|key| Self::own(&key, ticket)),
@@ -110,15 +122,43 @@ impl Order {
     /// one, as by [`Self::leave`]. Answers how many went.
     pub(super) fn keep_waiting(&mut self, tickets: &FxHashMap<u64, Ticket>) -> usize {
         let before = self.arrivals.len();
+        let by_size = &mut self.by_size;
         self.arrivals.retain(|key| {
             let ticket = tickets.get(&key.1);
             let waits = ticket.is_some_and(|ticket| ticket.stands == Stands::Waiting);
             if !waits {
                 Self::left(key, ticket);
+                by_size.leaves(key, ticket);
             }
             waits
         });
         before - self.arrivals.len()
+    }
+
+    /// The ticket of `key`, whose part is `part`, is filed by its size
+    /// too: its band's entry says `smallest-first`. Under the hold of the
+    /// file's lock that joined it, so it waits here.
+    pub(super) fn sized(&mut self, key: Key, part: Part) {
+        debug_assert!(self.arrivals.contains(&key), "it joined under this hold");
+        self.by_size.joins(key.0 .0, part, key.1);
+    }
+
+    /// Files the waiting tickets by size again, under a later document:
+    /// those whose band `by_size` names, each under the part that `part`
+    /// gives for its number, and no other ([`BySize::filed_again`]).
+    pub(super) fn sized_again(
+        &mut self,
+        by_size: impl Fn(i32) -> bool,
+        part: impl Fn(u64) -> Option<Part>,
+    ) {
+        let waiting = self.arrivals.iter().map(|&(Reverse(band), id)| (band, id));
+        self.by_size.filed_again(waiting, by_size, part);
+    }
+
+    /// The tickets that wait under `smallest-first`, by band and size.
+    #[inline(always)]
+    pub(super) fn by_size(&self) -> &BySize {
+        &self.by_size
     }
 
     /// The order's first ticket: the earliest of its highest band.

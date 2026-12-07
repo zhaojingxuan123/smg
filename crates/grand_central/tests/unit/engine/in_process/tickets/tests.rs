@@ -29,6 +29,7 @@ mod host_calls;
 mod leader_terms;
 mod order;
 mod pass;
+mod smallest_first;
 mod ticket_ends;
 mod turned;
 

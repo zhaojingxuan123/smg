@@ -563,8 +563,8 @@ impl LoadLimits {
     /// booking that follows, and that booking judges again. A load limit
     /// found at its ceiling is marked crossed, as a booking marks it.
     ///
-    /// Out of line: the turn of a band that says `first-fit` asks it, and
-    /// neither road of the rule's two other callers holds a word of it.
+    /// Out of line: the turn of a band whose order is not `fifo` asks it,
+    /// and neither road of the rule's two other callers holds a word of it.
     #[inline(never)]
     pub(crate) fn candidate(&self, part: impl Booked, pools: u8) -> bool {
         let open = self.latch.load(Relaxed) & crossed_for(part.level()) == 0;

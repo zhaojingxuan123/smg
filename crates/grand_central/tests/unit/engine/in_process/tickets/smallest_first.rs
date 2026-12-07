@@ -1,0 +1,530 @@
+//! The order `smallest-first` inside a band, in the file of tickets: under
+//! an entry of `bands` that says the word, the smallest ticket of the
+//! order's first band that fits takes its turn, and a tie goes to the
+//! earlier one. A ticket's size is the number its load limits book it by.
+//! Nobody passes a starved ticket, and bands stay strict among themselves.
+
+use super::*;
+use crate::engine::framework::admission::BandTerms;
+
+/// The age the cases' entries state: half a second.
+const AGE: Duration = Duration::from_millis(500);
+
+/// The most tokens a part states and still fits the cases' rooms
+/// ([`ordering`]).
+const FITS: u32 = 8;
+
+/// One entry for the bands from `bands.0` to `bands.1`, which ages at half
+/// a second, reserves nothing and states `queue_order`.
+fn entry(bands: (i32, i32), queue_order: QueueOrder) -> BandTerms {
+    BandTerms {
+        bands,
+        queue_timeout_ms: 10_000,
+        starvation_threshold_ms: 500,
+        queue_size: 64,
+        reserved_share: 0.0,
+        queue_order,
+    }
+}
+
+/// A document whose one room has no free place, takes a part of eight
+/// tokens at the most ([`FITS`]) and holds 64 tickets. It lists an entry
+/// for each range of `entries`, with the entry's order.
+fn ordering(entries: &[((i32, i32), QueueOrder)]) -> Spec {
+    let listed = entries.iter().map(|&(bands, order)| entry(bands, order));
+    let pool = Pool {
+        entries: BandEntries::of(listed),
+        largest: Cell::new(FITS),
+        terms: Terms {
+            queue_size: 64,
+            ..TERMS
+        },
+        ..Pool::with_room(0)
+    };
+    Spec::default().with(ADMISSION, MODEL, pool)
+}
+
+/// The cases' document: one entry for the band -100, which says
+/// `smallest-first`.
+fn smallest_first() -> Spec {
+    ordering(&[((-100, -100), QueueOrder::SmallestFirst)])
+}
+
+/// A new arrival of `band` whose prompt states `tokens`, and whose part
+/// states no tokens left to prefill.
+fn of_size(band: i32, seed: u64, tokens: u32) -> Asked<'static> {
+    let part = Part {
+        tokens,
+        uncached: 0,
+    };
+    Asked {
+        part,
+        ..asked(band, seed)
+    }
+}
+
+/// A new arrival of `band` whose part is too large for the room.
+fn large(band: i32, seed: u64) -> Asked<'static> {
+    of_size(band, seed, 8 * FITS)
+}
+
+/// Files `asked` as its host does ([`Tickets::admit`]): the ticket it was
+/// issued. Under a document whose entries choose, the filing takes one
+/// look at the new part.
+fn filed(tickets: &Tickets, spec: &Spec, asked: &Asked<'_>, now: Instant) -> u64 {
+    held(tickets.admit(asked, spec.pool(), spec, now))
+}
+
+/// The looks taken at the cases' room so far.
+fn looks(spec: &Spec) -> u32 {
+    spec.pool().looks.get()
+}
+
+/// Where room opens that the band's first ticket does not fit, the
+/// smallest ticket that fits takes its turn, and of two of that size the
+/// earlier one. The turn books the ticket's part as any turn does.
+#[test]
+fn the_smallest_ticket_that_fits_goes_and_a_tie_goes_to_the_earliest() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let six = filed(&tickets, &spec, &of_size(-100, 2, 6), now);
+    let two = filed(&tickets, &spec, &of_size(-100, 3, 2), now);
+    let later = filed(&tickets, &spec, &of_size(-100, 4, 2), now);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, two), Some(Wait::Now), "the smallest");
+    assert_eq!(stands(&tickets, later), None, "the tie went to the earlier");
+    assert_eq!(stands(&tickets, six), None, "a larger one waits on");
+    assert_eq!(stands(&tickets, first), None, "the first one does not fit");
+    assert_eq!(spec.pool().booked.get(), 1, "the turn books its part");
+    assert!(spec.pool().waits.get(), "tickets wait still");
+
+    let again = Asked {
+        ticket: Some(two),
+        ..of_size(-100, two, 2)
+    };
+    let part = again.part;
+    let passed = tickets.admit(&again, spec.pool(), &spec, now);
+    let booked = Some((part, 1));
+    assert_eq!(passed, Admitted::Passed { booked });
+    assert_eq!(
+        ended(spec.pool()),
+        [(-100, TicketEnd::Turn, Duration::ZERO)]
+    );
+}
+
+/// The band's earliest ticket takes no turn ahead of a smaller one because
+/// it fits: the room that opens is the smallest candidate's.
+#[test]
+fn the_earliest_ticket_that_fits_waits_behind_a_smaller_one() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let six = filed(&tickets, &spec, &of_size(-100, 1, 6), now);
+    let two = filed(&tickets, &spec, &of_size(-100, 2, 2), now);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, two), Some(Wait::Now), "the smaller one");
+    assert_eq!(stands(&tickets, six), None, "the earliest waits on");
+
+    spec.pool().free.set(2);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(
+        stands(&tickets, six),
+        Some(Wait::Now),
+        "nothing smaller waits"
+    );
+}
+
+/// A pass gives each ticket that fits its turn, from the smallest up,
+/// while room lasts.
+#[test]
+fn a_pass_gives_turns_from_the_smallest_up_while_room_lasts() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let six = filed(&tickets, &spec, &of_size(-100, 2, 6), now);
+    let two = filed(&tickets, &spec, &of_size(-100, 3, 2), now);
+    let four = filed(&tickets, &spec, &of_size(-100, 4, 4), now);
+
+    spec.pool().free.set(2);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, two), Some(Wait::Now));
+    assert_eq!(stands(&tickets, four), Some(Wait::Now));
+    assert_eq!(stands(&tickets, six), None, "the room went twice");
+    assert_eq!(stands(&tickets, first), None);
+    assert_eq!(spec.pool().booked.get(), 2);
+}
+
+/// A ticket's size is its tokens left to prefill where its part states
+/// them, and else its prompt's tokens: the number its load limits book it
+/// by. So a long prompt with little left goes ahead of a shorter one.
+#[test]
+fn a_tickets_size_is_its_tokens_left_to_prefill_where_its_part_states_them() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let left = |seed, tokens, uncached| Asked {
+        part: Part { tokens, uncached },
+        ..asked(-100, seed)
+    };
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let whole = filed(&tickets, &spec, &of_size(-100, 2, 3), now);
+    let long = filed(&tickets, &spec, &left(3, 8, 2), now);
+    let short = filed(&tickets, &spec, &left(4, 4, 3), now);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, long), Some(Wait::Now), "two left");
+    assert_eq!(stands(&tickets, whole), None);
+    assert_eq!(stands(&tickets, short), None);
+
+    spec.pool().free.set(2);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(
+        stands(&tickets, whole),
+        Some(Wait::Now),
+        "three, and earlier"
+    );
+    assert_eq!(stands(&tickets, short), None, "three left, and later");
+    assert_eq!(stands(&tickets, first), None);
+}
+
+/// A pass reads the band's 32 smallest tickets and no more: one look a
+/// ticket, where no two of them state one part.
+#[test]
+fn a_pass_reads_the_32_smallest_tickets_of_the_band_and_no_more() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    for seed in 1..=40_u32 {
+        let unlike = of_size(-100, seed.into(), 8 * FITS + seed);
+        filed(&tickets, &spec, &unlike, now);
+    }
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(looks(&spec) - looked, 32, "one look a ticket");
+    assert_eq!(spec.pool().booked.get(), 0, "none of them fits");
+}
+
+/// A ticket that states the part of the one the pass last found too large
+/// gets no look: the same part gets the same answer. So a band of like
+/// tickets costs one look where none of them fits, in the pass and where
+/// it is read again.
+#[test]
+fn a_ticket_that_states_a_part_found_too_large_gets_no_look() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let small = filed(&tickets, &spec, &of_size(-100, 1, 2), now);
+    let alike: Vec<u64> = (2..=6)
+        .map(|seed| filed(&tickets, &spec, &large(-100, seed), now))
+        .collect();
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, small), Some(Wait::Now), "it fits");
+    for id in alike {
+        assert_eq!(stands(&tickets, id), None, "it does not fit");
+    }
+    // The small one, and the first of the five: the four behind it state
+    // its part, and so does every ticket of the second read.
+    assert_eq!(looks(&spec) - looked, 2);
+}
+
+/// Only the same part is passed over. A ticket that states another part is
+/// looked at behind one found too large, whatever the two state: here the
+/// smaller one by its tokens left to prefill has the prompt that does not
+/// fit.
+#[test]
+fn a_ticket_of_another_part_is_looked_at_behind_one_found_too_large() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let left = |seed, tokens, uncached| Asked {
+        part: Part { tokens, uncached },
+        ..asked(-100, seed)
+    };
+    let long = filed(&tickets, &spec, &left(1, 8 * FITS, 1), now);
+    let short = filed(&tickets, &spec, &left(2, 4, 3), now);
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, long), None, "its prompt does not fit");
+    assert_eq!(stands(&tickets, short), Some(Wait::Now), "it fits");
+    assert_eq!(looks(&spec) - looked, 2, "one look each");
+}
+
+/// A pass is read again while a ticket took its turn: the band's 32
+/// smallest are read, and where one of them went, the 32 smallest that then
+/// wait, until a read gives no turn. So a ticket that fits behind the
+/// band's first 32 goes in the same turn, where tickets ahead of it went.
+#[test]
+fn a_pass_is_read_again_while_a_ticket_took_its_turn() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let small: Vec<u64> = (2..=35)
+        .map(|seed| filed(&tickets, &spec, &of_size(-100, seed, 2), now))
+        .collect();
+    let looked = looks(&spec);
+
+    spec.pool().free.set(34);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    for id in small {
+        assert_eq!(stands(&tickets, id), Some(Wait::Now), "it fits");
+    }
+    assert_eq!(stands(&tickets, first), None, "it does not fit");
+    // 32 looks, then the two behind them and the large one. The third
+    // read holds the large one alone: found too large, it gets no look,
+    // and the read gives no turn.
+    assert_eq!(looks(&spec) - looked, 35);
+}
+
+/// A read behind a turn looks at the tickets that came into reach alone.
+/// The tickets that stayed got their answers in the pass: here 31 of
+/// unlike parts, none of which fits, behind the one that took its turn.
+/// So the pass takes 32 looks, and one more for the ticket that came into
+/// reach.
+#[test]
+fn a_read_behind_a_turn_looks_at_the_tickets_that_came_into_reach_alone() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let small = filed(&tickets, &spec, &of_size(-100, 1, 2), now);
+    for seed in 2..=33_u32 {
+        let unlike = of_size(-100, seed.into(), 8 * FITS + seed);
+        filed(&tickets, &spec, &unlike, now);
+    }
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, small), Some(Wait::Now), "it fits");
+    assert_eq!(spec.pool().booked.get(), 1, "no other one fits");
+    assert_eq!(looks(&spec) - looked, 33, "32, and the one that came");
+}
+
+/// Beyond its 32 smallest tickets the band's earliest one is tried by
+/// arrival, as a band's first ticket is under every order. The 32 smallest
+/// state one token left to prefill each, behind prompts that the room does
+/// not take, so the pass gives no turn. The earliest ticket is larger by
+/// its size and stands outside those 32: its prompt fits, and it goes.
+#[test]
+fn beyond_its_32_smallest_the_bands_earliest_ticket_is_tried() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let earliest = filed(&tickets, &spec, &of_size(-100, 1, FITS), now);
+    let smaller: Vec<u64> = (2..=33)
+        .map(|seed| {
+            let part = Part {
+                tokens: 8 * FITS,
+                uncached: 1,
+            };
+            let arrival = Asked {
+                part,
+                ..asked(-100, seed)
+            };
+            filed(&tickets, &spec, &arrival, now)
+        })
+        .collect();
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(looks(&spec) - looked, 1, "the 32 smallest state one part");
+    assert_eq!(stands(&tickets, earliest), Some(Wait::Now), "by arrival");
+    for id in smaller {
+        assert_eq!(stands(&tickets, id), None, "its prompt does not fit");
+    }
+    assert_eq!(spec.pool().booked.get(), 1, "the earliest one's part");
+}
+
+/// Nobody passes a starved ticket. At its threshold the band's earliest
+/// ticket is starved: it is tried first, and where it does not fit no pass
+/// by size runs, so the band is `fifo`. A millisecond under that age a
+/// smaller ticket passes it.
+#[test]
+fn nobody_passes_a_starved_ticket() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let small = filed(&tickets, &spec, &of_size(-100, 2, 2), now);
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now + AGE);
+    assert_eq!(stands(&tickets, small), None, "the first one is starved");
+    assert_eq!(stands(&tickets, first), None, "and it does not fit");
+    assert_eq!(looks(&spec), looked, "no look is taken behind it");
+
+    let under = now + AGE - Duration::from_millis(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), under);
+    assert_eq!(stands(&tickets, small), Some(Wait::Now), "not starved yet");
+}
+
+/// Bands stay strict: where no ticket of the order's first band fits, no
+/// ticket of a lower band goes, however small.
+#[test]
+fn no_lower_band_goes_where_no_ticket_of_the_first_band_fits() {
+    let both = [
+        ((-50, -50), QueueOrder::SmallestFirst),
+        ((-100, -100), QueueOrder::SmallestFirst),
+    ];
+    let spec = ordering(&both);
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let higher = filed(&tickets, &spec, &large(-50, 1), now);
+    let lower = filed(&tickets, &spec, &of_size(-100, 2, 2), now);
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, lower), None, "the higher band waits");
+    assert_eq!(stands(&tickets, higher), None);
+    assert_eq!(looks(&spec) - looked, 1, "the first band's one ticket");
+}
+
+/// A ticket that leaves is taken out of the order by size too: 32 smaller
+/// tickets that were given up fill no pass's reach, and the smallest that
+/// waits still goes.
+#[test]
+fn a_ticket_that_leaves_is_read_by_no_later_pass() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let gone: Vec<u64> = (2..=33)
+        .map(|seed| filed(&tickets, &spec, &of_size(-100, seed, 1), now))
+        .collect();
+    let two = filed(&tickets, &spec, &of_size(-100, 34, 2), now);
+    for id in gone {
+        tickets.give_up(id, &spec, now);
+    }
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, two), Some(Wait::Now), "it waits still");
+    assert_eq!(stands(&tickets, first), None, "it does not fit");
+}
+
+/// The file's close takes every ticket out of the order by size too, as it
+/// leaves the order of arrival.
+#[test]
+fn the_close_takes_every_ticket_out_of_the_order_by_size() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    filed(&tickets, &spec, &large(-100, 1), now);
+    filed(&tickets, &spec, &of_size(-100, 2, 2), now);
+    let none_by_size = |tickets: &Tickets| {
+        let file = tickets.file.lock();
+        let held = file.held.get(ADMISSION).expect("the admission's tickets");
+        let order = held.orders.get(MODEL).expect("the model's order");
+        order.by_size().is_empty()
+    };
+    assert!(!none_by_size(&tickets), "two wait by size");
+
+    assert_eq!(tickets.close(&spec, now), Some(2));
+    assert!(none_by_size(&tickets), "none waits behind the close");
+}
+
+/// A ticket whose record the file holds no more leaves the order by size
+/// by its number, as it leaves the order of arrival.
+#[test]
+fn a_ticket_with_no_record_leaves_the_order_by_size_by_its_number() {
+    let mut order = Order::default();
+    for (id, tokens) in [(1, 6), (2, 2)] {
+        let arrival = of_size(-100, id, tokens);
+        let key = (Reverse(-100), id);
+        order.join(key, &arrival);
+        order.sized(key, arrival.part);
+    }
+
+    order.leave_first(None);
+    assert!(!order.by_size().is_empty(), "the second one waits by size");
+    order.leave_first(None);
+    assert!(order.by_size().is_empty(), "both left by their numbers");
+}
+
+/// An arrival that finds a ticket of its band waiting takes a ticket, and
+/// the pass behind its filing reads it by its size: where it is the
+/// smallest that fits, its turn comes at once.
+#[test]
+fn an_arrival_is_chosen_by_its_size_behind_its_filing() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let six = filed(&tickets, &spec, &of_size(-100, 2, 6), now);
+
+    spec.pool().free.set(2);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, six), Some(Wait::Now));
+
+    let small = filed(&tickets, &spec, &of_size(-100, 3, 2), now);
+    assert_eq!(stands(&tickets, small), Some(Wait::Now), "it fits");
+    assert_eq!(stands(&tickets, first), None, "the first one waits on");
+    assert_eq!(spec.pool().booked.get(), 2);
+}
+
+/// A look whose room went to another request books nothing, and the pass
+/// goes on with the next smallest ticket.
+#[test]
+fn a_look_whose_room_went_books_nothing_and_the_pass_goes_on() {
+    let spec = smallest_first();
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let two = filed(&tickets, &spec, &of_size(-100, 2, 2), now);
+    let four = filed(&tickets, &spec, &of_size(-100, 3, 4), now);
+
+    spec.pool().free.set(1);
+    spec.pool().loses.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, two), None, "its booking found no room");
+    assert_eq!(stands(&tickets, four), Some(Wait::Now), "the next one");
+    assert_eq!(stands(&tickets, first), None);
+}
+
+/// An entry that states another order keeps none of its tickets by size:
+/// under `fifo` no look is taken, whatever another entry says of its own
+/// bands.
+#[test]
+fn a_band_of_another_order_is_not_read_by_size() {
+    let mixed = [
+        ((-100, -100), QueueOrder::Fifo),
+        ((-50, -50), QueueOrder::SmallestFirst),
+    ];
+    let spec = ordering(&mixed);
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = filed(&tickets, &spec, &large(-100, 1), now);
+    let small = filed(&tickets, &spec, &of_size(-100, 2, 2), now);
+    let looked = looks(&spec);
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, small), None, "it waits behind the first");
+    assert_eq!(stands(&tickets, first), None);
+    assert_eq!(looks(&spec), looked, "`fifo` takes no look at a turn");
+}
+
+/// A later document that says the word orders the tickets on file by size
+/// too, and puts none out: a ticket filed under `fifo` is read by its size
+/// from there.
+#[test]
+fn a_pushed_spec_that_says_the_word_orders_the_tickets_on_file() {
+    let fifo = ordering(&[((-100, -100), QueueOrder::Fifo)]);
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let first = held(tickets.admit(&large(-100, 1), fifo.pool(), &fifo, now));
+    let six = held(tickets.admit(&of_size(-100, 2, 6), fifo.pool(), &fifo, now));
+    let two = held(tickets.admit(&of_size(-100, 3, 2), fifo.pool(), &fifo, now));
+
+    let spec = smallest_first().later();
+    tickets.applied(&spec, now);
+    for id in [first, six, two] {
+        assert_eq!(stands(&tickets, id), None, "it keeps its place");
+    }
+
+    spec.pool().free.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, two), Some(Wait::Now), "the smallest");
+    assert_eq!(stands(&tickets, six), None);
+    assert_eq!(stands(&tickets, first), None);
+}

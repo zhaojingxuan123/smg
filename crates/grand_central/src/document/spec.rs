@@ -1869,7 +1869,10 @@ pub enum QueueOrder {
     FirstFit,
     /// Listed, and not built: the validator refuses it.
     BestFit,
-    /// Listed, and not built: the validator refuses it.
+    /// The smallest of the band's 32 smallest tickets whose part fits
+    /// goes: by its tokens left to prefill where a load limit of the
+    /// admission reads them, and else by its prompt's tokens. A tie goes
+    /// to the earliest. No ticket passes a starved one.
     SmallestFirst,
     /// Listed, and not built: the validator refuses it.
     TenantFair,
@@ -1918,10 +1921,9 @@ pub struct AdmissionQueue {
     #[schemars(extend("minimum" = 1, "maximum" = MAX_ADMISSION_WAIT_MS - 1))]
     pub starvation_threshold_ms: Option<u32>,
     /// The order of the waiting tickets of each of the queue's bands:
-    /// `fifo`, or `first-fit`, which needs the queue's
-    /// `starvation_threshold_ms`. `best-fit`, `smallest-first` and
-    /// `tenant-fair` are listed, and refused until a build has them. Left
-    /// out, it is `fifo`.
+    /// `fifo`, or `first-fit` or `smallest-first`, each of which needs the
+    /// queue's `starvation_threshold_ms`. `best-fit` and `tenant-fair` are
+    /// listed, and refused until a build has them. Left out, it is `fifo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<QueueOrder>,
 }

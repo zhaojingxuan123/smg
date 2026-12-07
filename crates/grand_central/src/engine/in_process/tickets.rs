@@ -8,9 +8,8 @@
 //! that part in the same step ([`Room::book`]), so the room a load report
 //! opens is handed out once. One ticket goes ahead of that order: the first
 //! of an entry that waited the age the entry states, a starved
-//! one ([`File::starved`]). And where the order's first ticket does not
-//! fit, an entry whose order is `first-fit` lets the earliest ticket of its
-//! band that fits go ([`File::chosen`]).
+//! one ([`File::starved`]). And an entry whose order is not `fifo` lets
+//! its band's order choose the ticket that goes ([`File::chosen`]).
 //!
 //! Under a controller the request's host is a gateway, and nobody waits on
 //! the ticket here. Its turn is listed for the gateway that holds it
@@ -75,6 +74,7 @@ use tracing::info;
 use self::{
     first_fit::FirstFit,
     order::{Asks, Chooses, Look, Order},
+    smallest_first::SmallestFirst,
 };
 use super::{document::InForce, unplaced::Turn, InProcess};
 #[cfg(feature = "follower")]
@@ -96,11 +96,14 @@ use crate::{
 mod asked;
 mod first_fit;
 mod order;
+mod smallest_first;
 #[cfg(feature = "follower")]
 pub(in crate::engine::in_process) use asked::Again;
 
 // An order's type and the entries say one thing of its turns.
 const _: () = assert!(FirstFit::EVERY_TURN == BandTerms::every_turn(QueueOrder::FirstFit));
+const _: () =
+    assert!(SmallestFirst::EVERY_TURN == BandTerms::every_turn(QueueOrder::SmallestFirst));
 
 /// One admission's load limits over one model's pools, as the document in force
 /// keeps them, and what that document says of the admission's tickets.
@@ -1157,7 +1160,7 @@ impl File {
     /// its first tickets while each fits, then its pass.
     ///
     /// Out of line: a document none of whose orders gives every turn runs
-    /// none of it, and no valid document says such an order yet.
+    /// none of it.
     #[cold]
     #[inline(never)]
     fn turns_ahead(
@@ -1225,11 +1228,29 @@ impl File {
             QueueOrder::Fifo => {}
             // Not built: the validator refuses the word.
             QueueOrder::BestFit => {}
-            // Not built: the validator refuses the word.
-            QueueOrder::SmallestFirst => {}
+            // The smallest ticket that fits goes, by the band's second order.
+            QueueOrder::SmallestFirst => {
+                Self::pass_by_size(tickets, turned, waiting, room, asks);
+            }
             // Not built: the validator refuses the word.
             QueueOrder::TenantFair => {}
         }
+    }
+
+    /// The pass of `smallest-first` ([`SmallestFirst`]), for its arm of
+    /// [`Self::chosen`].
+    ///
+    /// Out of line: the pass keeps the numbers of its band's reach, and in
+    /// line they stood in the frame that every order's pass shares.
+    #[inline(never)]
+    fn pass_by_size(
+        tickets: &mut FxHashMap<u64, Ticket>,
+        turned: &mut FxHashMap<GatewayId, Arc<Turned>>,
+        waiting: (&mut Order, &mut u32),
+        room: &dyn Room,
+        asks: Asks,
+    ) {
+        Self::pass::<SmallestFirst>(tickets, turned, waiting, room, asks);
     }
 
     /// One pass of the order `C` over the band of `asks`, which is the
@@ -1314,6 +1335,61 @@ impl File {
         let waiting = (&mut *order, &mut held.waiting);
         Self::chosen(&mut self.tickets, &mut self.turned, waiting, room, now);
         room.waits(!order.is_empty());
+    }
+
+    /// Files the ticket `id` of `asked` by its size too, under the hold of
+    /// its filing ([`Tickets::admit`]), where its band's entry says
+    /// `smallest-first` ([`BandEntries::order_of`]): one insert into its
+    /// model's second order ([`Order::sized`]).
+    ///
+    /// Out of line: a document that does not say the word runs none of
+    /// it.
+    #[cold]
+    #[inline(never)]
+    fn sized(&mut self, asked: &Asked<'_>, id: u64, room: &dyn Room) {
+        if room.entries().order_of(asked.band).0 != QueueOrder::SmallestFirst {
+            return;
+        }
+        let held = self.held.get_mut(asked.admission);
+        let order = held.and_then(|held| held.orders.get_mut(asked.model));
+        if let Some(order) = order {
+            order.sized((Reverse(asked.band), id), asked.part);
+        }
+    }
+
+    /// Files by size the tickets on file of every band whose entry says
+    /// `smallest-first` under the document that lends `rooms`, which was
+    /// just put in force ([`Tickets::applied`]): a ticket that was filed
+    /// under another order is read by its size from here, and a band that
+    /// left the word keeps none by size ([`Order::sized_again`]).
+    ///
+    /// Out of line: a file whose orders hold no ticket by size, under a
+    /// document that does not say the word, reads each order's room and
+    /// goes on.
+    #[cold]
+    #[inline(never)]
+    fn sized_again(&mut self, rooms: &impl Rooms) {
+        // On the document in force alone, as the orders are woken.
+        if rooms.number() != self.under {
+            return;
+        }
+        for (admission, model, pools) in self.orders() {
+            let room = rooms.room(&admission, &model, pools);
+            let entries = room.as_ref().map(Room::entries);
+            let held = self.held.get_mut(&*admission);
+            let Some(order) = held.and_then(|held| held.orders.get_mut(&*model)) else {
+                continue;
+            };
+            let says = entries.is_some_and(BandEntries::every_turn);
+            if !says && order.by_size().is_empty() {
+                continue;
+            }
+            let by_size = |band| {
+                entries.is_some_and(|entries| entries.order_of(band).0 == QueueOrder::SmallestFirst)
+            };
+            let tickets = &self.tickets;
+            order.sized_again(by_size, |id| tickets.get(&id).map(|ticket| ticket.part));
+        }
     }
 
     /// Lists `ticket`, of number `id`, whose turn came, for the session of
@@ -1548,6 +1624,11 @@ impl Tickets {
     /// ask that states its waiting ticket again files nothing, and runs no
     /// pass.
     ///
+    /// Under a document one of whose entries gives its band's every turn,
+    /// the new ticket is filed by its size first, where its own band's
+    /// entry says `smallest-first` ([`File::sized`]): the pass behind the
+    /// filing reads it there.
+    ///
     /// Out of line: a request that fits with no lock runs none of it, and
     /// its step holds none of this body.
     #[inline(never)]
@@ -1740,8 +1821,13 @@ impl Tickets {
             },
         );
         // The filing's pass, under this hold and out of line: a document
-        // whose entries all say `fifo` runs none of it.
+        // whose entries all say `fifo` runs none of it. Where an entry
+        // gives its band's every turn the ticket is filed by its size
+        // first, and the pass reads it there.
         if entries.chooses() {
+            if entries.every_turn() {
+                file.sized(asked, id, room);
+            }
             file.fits_behind(asked, room, rooms.number(), now);
         }
         Admitted::Held {
@@ -2139,6 +2225,7 @@ impl Tickets {
                 held.waiting = held.waiting.saturating_sub(left);
             }
         }
+        file.sized_again(rooms);
         file.wake_all(rooms, now);
     }
 
