@@ -308,13 +308,60 @@ fn a_queues_order_but_fifo_needs_its_threshold() {
     assert!(written(&unordered)[0].get("order").is_none());
 }
 
-/// Three orders are listed and not built. The reader takes each word, and
+/// `tenant-fair` lets a ticket pass an earlier one of its band too, so it
+/// is taken only beside the queue's threshold, as `first-fit` is. The
+/// document writes the word back as it was written.
+#[test]
+fn a_queue_that_ages_takes_the_tenant_fair_order() {
+    let ordered = |starves: Option<u32>| {
+        let mut words = json!({ "order": "tenant-fair" });
+        if let Some(starves) = starves {
+            words["starvation_threshold_ms"] = json!(starves);
+        }
+        queues(json!([queue_with(json!({ "min": 0, "max": 0 }), words)]))
+    };
+    let fair = ordered(Some(500));
+    assert!(fair.validate().is_ok(), "{:?}", fair.validate());
+    assert_eq!(listed(&fair)[0].order, Some(QueueOrder::TenantFair));
+    assert_eq!(written(&fair)[0]["order"], "tenant-fair");
+
+    let unaged = ordered(None);
+    let path = "admissions.held.scheduler.queues[0].order";
+    assert_eq!(refused_field(&unaged), bad(path, "tenant-fair"));
+    let words = refusal(&unaged).to_string();
+    assert!(words.contains("`starvation_threshold_ms`"), "{words}");
+}
+
+/// `tenant-fair` files a ticket by its request's tenant. Under a host that
+/// states no tenant, an admission that a binding names is refused at its
+/// first queue that says the word, as not in this build, as a rate limit
+/// by tenant is refused there. A host that states tenants takes it, and
+/// every host takes the same admission where no binding names it.
+#[test]
+fn a_host_that_states_no_tenant_refuses_the_tenant_fair_order() {
+    let fair = json!({ "order": "tenant-fair", "starvation_threshold_ms": 500 });
+    let listed = json!([
+        queue(json!({ "min": 1, "max": 100 })),
+        queue_with(json!({ "min": 0, "max": 0 }), fair.clone()),
+        queue_with(json!({ "max": -1 }), fair)
+    ]);
+    let on = holding(scheduled(json!({ "queues": listed.clone() })));
+    let told = SpecError::NotInBuild {
+        path: "admissions.held.scheduler.queues[1].order".to_owned(),
+        what: TENANT_FAIR_WITH_NO_TENANT,
+    };
+    refused_where_built(&on, &banded_host(), &told);
+    assert!(taken_where_built(&on, &banded_host().stating_tenants()));
+    assert!(queues(listed).validate_in(&banded_host(), &[]).is_ok());
+}
+
+/// Two orders are listed and not built. The reader takes each word, and
 /// the validator refuses it in words that name it, beside a threshold or
 /// with none. A word that is no order at all is the reader's refusal.
 #[test]
 fn an_order_that_no_build_has_is_refused_by_its_name() {
     let path = "admissions.held.scheduler.queues[0].order";
-    for order in ["best-fit", "smallest-first", "tenant-fair"] {
+    for order in ["best-fit", "smallest-first"] {
         for starves in [None, Some(500)] {
             let mut words = json!({ "order": order });
             if let Some(starves) = starves {

@@ -29,6 +29,7 @@ mod host_calls;
 mod leader_terms;
 mod order;
 mod pass;
+mod tenants;
 mod ticket_ends;
 mod turned;
 
@@ -278,6 +279,7 @@ fn asked(band: i32, seed: u64) -> Asked<'static> {
         part: PART,
         pools: 1,
         seed,
+        tenant: 0,
         ticket: None,
         wait_left: None,
         minted_under: LeaseId::OWN,

@@ -1871,7 +1871,9 @@ pub enum QueueOrder {
     BestFit,
     /// Listed, and not built: the validator refuses it.
     SmallestFirst,
-    /// Listed, and not built: the validator refuses it.
+    /// Tenants take turns in a ring: the next tenant whose earliest ticket
+    /// fits goes, and requests of no tenant take turns as one tenant.
+    /// No ticket passes a starved one.
     TenantFair,
 }
 
@@ -1918,10 +1920,10 @@ pub struct AdmissionQueue {
     #[schemars(extend("minimum" = 1, "maximum" = MAX_ADMISSION_WAIT_MS - 1))]
     pub starvation_threshold_ms: Option<u32>,
     /// The order of the waiting tickets of each of the queue's bands:
-    /// `fifo`, or `first-fit`, which needs the queue's
-    /// `starvation_threshold_ms`. `best-fit`, `smallest-first` and
-    /// `tenant-fair` are listed, and refused until a build has them. Left
-    /// out, it is `fifo`.
+    /// `fifo`, or `first-fit` or `tenant-fair`, each of which needs the
+    /// queue's `starvation_threshold_ms`. `best-fit` and `smallest-first`
+    /// are listed, and refused until a build has them. Left out, it is
+    /// `fifo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<QueueOrder>,
 }

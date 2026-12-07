@@ -1913,6 +1913,15 @@ impl Admitted {
         limits.any(|limit| limit.by() == RateLimitBy::Tenant)
     }
 
+    /// Whether a queue of an admission's scheduler orders its tickets by
+    /// tenant (`order: tenant-fair`): the document then reads each
+    /// request's tenant, since the order files a ticket by it
+    /// ([`BandEntries::by_tenant`]).
+    pub(crate) fn orders_by_tenant(&self) -> bool {
+        let mut admissions = self.admissions.iter();
+        admissions.any(|of| of.hold.entries.by_tenant())
+    }
+
     /// The admissions' own count of the sends of `pool` beside `sent`, that
     /// side's count of sends, made at its first ask: the count a load limit of
     /// the pool reads beside that one ([`LoadLimitRule::untold`]). It takes the
@@ -2742,6 +2751,14 @@ impl Engine {
     pub(crate) fn limits_by_tenant(&self) -> bool {
         let admitted = self.admitted.as_ref();
         admitted.is_some_and(|admitted| admitted.limits_by_tenant())
+    }
+
+    /// Whether an admission that is on orders a queue's tickets by tenant
+    /// (`order: tenant-fair`): the order files a ticket by its request's
+    /// tenant, so the document reads one ([`Self::asks_of_callers`]).
+    pub(crate) fn orders_by_tenant(&self) -> bool {
+        let admitted = self.admitted.as_ref();
+        admitted.is_some_and(|admitted| admitted.orders_by_tenant())
     }
 
     /// The admission that the bindings of `model` at `phase` name, where
