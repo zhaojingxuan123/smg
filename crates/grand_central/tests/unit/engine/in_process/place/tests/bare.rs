@@ -7,7 +7,7 @@
 use super::*;
 use crate::engine::{
     decision_engine::Decides,
-    framework::AloneAsks,
+    framework::{undecided, AloneAsks},
     in_process::{
         hold::NoAsker,
         single::{
@@ -223,7 +223,8 @@ fn the_bare_decision_is_the_made_requests_at_one_seed() {
                 let mut whole = loaded.made(&made, true, true);
                 whole.facts.seed = seed;
                 let mut said = None;
-                let decision = loaded.decide_made(
+                let mut decision = undecided();
+                loaded.decide_made(
                     &made,
                     Some(&made),
                     NoAsker,
@@ -231,6 +232,7 @@ fn the_bare_decision_is_the_made_requests_at_one_seed() {
                     own,
                     now,
                     &mut said,
+                    &mut decision,
                 );
                 assert!(said.is_none(), "no shadow");
                 let whole = single::issued(loaded, decision, &whole, now);

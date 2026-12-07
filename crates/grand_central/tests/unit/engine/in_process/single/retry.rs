@@ -4,6 +4,7 @@
 //! rest.
 
 use super::*;
+use crate::engine::framework::undecided;
 
 /// What the one turn does not decide goes to the whole pass over
 /// records: a retry never meets the worker it tried, and a pool whose
@@ -314,7 +315,8 @@ fn a_retry_decided_over_workers_that_stand_alone_reads_the_requests_own_list() {
             .turning(&members.rotation.0);
         let mut facts = retry.facts;
         let cx = Constraints::default();
-        let decision = retried(
+        let mut decision = undecided();
+        retried(
             own,
             &members,
             records,
@@ -325,6 +327,7 @@ fn a_retry_decided_over_workers_that_stand_alone_reads_the_requests_own_list() {
             None,
             now,
             WithoutShadow,
+            &mut decision,
         );
         let pick = decision.pick().expect("a pick");
         let places: Vec<u32> = pick.targets.iter().map(|target| target.position).collect();

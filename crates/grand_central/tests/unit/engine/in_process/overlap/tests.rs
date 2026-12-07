@@ -795,7 +795,8 @@ impl Bed {
         let hashes = hashed(&key[marker..]);
         let entry = TokenKey::of(Cow::Borrowed(key), marker);
         let mut named = None;
-        let decision = decide_hashed::<Never>(
+        let mut decision = undecided();
+        decide_hashed::<Never>(
             &self.affinity,
             &self.pool,
             &self.spec,
@@ -826,7 +827,9 @@ impl Bed {
                     None => shed(),
                 }
             },
+            &mut decision,
         );
+        assert!(written(&decision), "{UNWRITTEN_ROOM}");
         (named.expect("rows named"), decision)
     }
 

@@ -225,6 +225,9 @@ impl<M: RequestMaker> Maker for M {}
 /// and the hold alone: a controller's word of the ask ([`hold::Asker`]),
 /// or a host's own value of no size ([`hold::NoAsker`]), for which its
 /// call passes no word.
+///
+/// The decision is written into `room`, which its caller lends
+/// ([`Loaded::decide_made`]), on each road it takes here.
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
@@ -240,7 +243,8 @@ pub(super) fn decide<'a, 'k>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     said: &mut Option<Beside>,
-) -> Decision {
+    room: &mut Decision,
+) {
     if own.document.labels_road {
         if own.document.admits {
             // A call that decides again decides the same request: it is
@@ -260,7 +264,7 @@ pub(super) fn decide<'a, 'k>(
                     // under the lease that it files.
                     if own.document.settles {
                         return settling(
-                            own, request, members, maker, late, asker, loads, now, said,
+                            own, request, members, maker, late, asker, loads, now, said, room,
                         );
                     }
                     // The size is its asker's word where a controller
@@ -270,7 +274,8 @@ pub(super) fn decide<'a, 'k>(
                     let facts = &request.facts;
                     let refused = admitted::charge(own, facts, stated, FIRST, late, asker, now);
                     if let Some(refused) = refused {
-                        return refused;
+                        *room = refused;
+                        return;
                     }
                 }
                 // An admission that keeps a booking answers a request of a
@@ -289,6 +294,7 @@ pub(super) fn decide<'a, 'k>(
                         loads,
                         now,
                         said,
+                        room,
                     );
                 }
             } else if own.document.settles {
@@ -298,17 +304,19 @@ pub(super) fn decide<'a, 'k>(
                 // first ask.
                 let asker: Option<&hold::Asker> = asker.into();
                 if asker.is_none() {
-                    return settling(own, request, members, maker, late, None, loads, now, said);
+                    return settling(
+                        own, request, members, maker, late, None, loads, now, said, room,
+                    );
                 }
             }
         }
         return binding_labels::decide(
-            own, request, members, maker, late, loads, now, said, Unstepped,
+            own, request, members, maker, late, loads, now, said, Unstepped, room,
         );
     }
     lend(
-        own, request, members, maker, late, loads, now, said, Unstepped,
-    )
+        own, request, members, maker, late, loads, now, said, Unstepped, room,
+    );
 }
 
 /// The road of a request under a document that states a limit of tokens:
@@ -337,13 +345,16 @@ fn settling<'a>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     said: &mut Option<Beside>,
-) -> Decision {
+    room: &mut Decision,
+) {
     if own.document.limits_estimate && asker.is_none() {
         // A limit states the budget of an input kind: a host's own request
         // may owe its charge inside its decision.
-        return decide_estimating(own, request, members, maker, late, loads, now, said);
+        return decide_estimating(own, request, members, maker, late, loads, now, said, room);
     }
-    decide_settling(own, request, members, maker, late, asker, loads, now, said)
+    decide_settling(
+        own, request, members, maker, late, asker, loads, now, said, room,
+    );
 }
 
 /// [`decide`] under a document that states a limit of tokens, for each ask
@@ -401,7 +412,8 @@ fn decide_settling<'a>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     said: &mut Option<Beside>,
-) -> Decision {
+    room: &mut Decision,
+) {
     // The size is its asker's word where a controller states one, and the
     // placing call's own otherwise.
     let own_size = || super::made::body_tokens(late);
@@ -409,11 +421,14 @@ fn decide_settling<'a>(
     let facts = &request.facts;
     let word = match admitted::charge_keeping(own, facts, stated, FIRST, late, asker, now) {
         Ok(word) => word,
-        Err(refused) => return refused,
+        Err(refused) => {
+            *room = refused;
+            return;
+        }
     };
     behind_charge(
-        own, request, members, maker, late, asker, loads, now, said, word,
-    )
+        own, request, members, maker, late, asker, loads, now, said, word, room,
+    );
 }
 
 /// [`decide_settling`] behind the limits' step: the judge and the hold at
@@ -439,7 +454,8 @@ fn behind_charge<'a>(
     now: Instant,
     said: &mut Option<Beside>,
     word: Charged,
-) -> Decision {
+    room: &mut Decision,
+) {
     let charged = word.any();
     // A controller's request keeps no word under its seed: the word waits
     // with this thread for the filing, and the hold is handed none of it.
@@ -447,7 +463,7 @@ fn behind_charge<'a>(
     if super::made::first_ask(late) {
         let judged = admitted::judge(own, &request.facts, &[members], late, loads, now);
         if let Some(load_limits) = judged {
-            let decision = hold::single_charged(
+            hold::single_charged(
                 own,
                 load_limits,
                 request,
@@ -459,23 +475,23 @@ fn behind_charge<'a>(
                 now,
                 said,
                 kept,
+                room,
             );
             if charged {
-                left(said, asker, &decision, word);
+                left(said, asker, room, word);
             }
-            return decision;
+            return;
         }
     }
-    let decision = binding_labels::decide(
-        own, request, members, maker, late, loads, now, said, Unstepped,
+    binding_labels::decide(
+        own, request, members, maker, late, loads, now, said, Unstepped, room,
     );
     if charged {
         if asker.is_none() {
-            hold::charged(own, &decision, Key::Seed(decision.trace().seed), word);
+            hold::charged(own, room, Key::Seed(room.trace().seed), word);
         }
-        left(said, asker, &decision, word);
+        left(said, asker, room, word);
     }
-    decision
 }
 
 /// Behind the decision of a request that a limit of tokens charged, as the
@@ -522,20 +538,24 @@ fn decide_estimating<'a>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     said: &mut Option<Beside>,
-) -> Decision {
+    room: &mut Decision,
+) {
     let stated = super::made::body_tokens(late);
     let word = match admitted::charge_looking(own, &request.facts, stated, FIRST, late, now) {
         Ok(admitted::Looked::Kept(word)) => word,
         Ok(admitted::Looked::Owed(owed)) => {
             return hold::single_estimated(
-                own, &owed, request, members, maker, late, loads, now, said,
+                own, &owed, request, members, maker, late, loads, now, said, room,
             );
         }
-        Err(refused) => return refused,
+        Err(refused) => {
+            *room = refused;
+            return;
+        }
     };
     behind_charge(
-        own, request, members, maker, late, None, loads, now, said, word,
-    )
+        own, request, members, maker, late, None, loads, now, said, word, room,
+    );
 }
 
 /// One made single request's decision where its profile reads a named
@@ -575,7 +595,8 @@ pub(super) fn lend<M: RequestMaker + ?Sized, S: Stepped>(
     now: Instant,
     said: &mut Option<Beside>,
     stepped: S,
-) -> Decision {
+    room: &mut Decision,
+) {
     let spec = &own.document.spec;
     let live = Live::of_front(spec.engine(), &own.clock, now, loads, None);
     let records = members.records(spec, &own.clock);
@@ -591,10 +612,10 @@ pub(super) fn lend<M: RequestMaker + ?Sized, S: Stepped>(
     // copy: the word names the facts it was stated for, and the copy's
     // are others.
     let _lending = spec.engine().lend_on(&request.facts, &lent.facts);
-    let decision =
-        own.decide_with_loads(&mut lent, members, maker, late, loads, now, said, stepped);
+    own.decide_with_loads(
+        &mut lent, members, maker, late, loads, now, said, stepped, room,
+    );
     hand_back(request, &lent);
-    decision
 }
 
 /// The signal cells one decision of a pair lends its two sides, the

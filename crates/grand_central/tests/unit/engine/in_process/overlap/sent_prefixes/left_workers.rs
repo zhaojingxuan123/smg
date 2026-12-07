@@ -53,7 +53,8 @@ fn an_answer_made_ahead_of_a_leave_gives_its_worker_no_place() {
     let holders_behind = |leave: &dyn Fn()| {
         let (leaves, made) = (bed.affinity.leaves(), picked(2, bed.ids[2]));
         leave();
-        let decision = decide_behind(
+        let mut decision = undecided();
+        decide_behind(
             &bed.affinity,
             &bed.pool,
             &bed.spec,
@@ -67,6 +68,7 @@ fn an_answer_made_ahead_of_a_leave_gives_its_worker_no_place() {
             Instant::now,
             leaves,
             made,
+            &mut decision,
         );
         assert!(decision.pick().is_some());
         bed.holders(&asked, NOW)

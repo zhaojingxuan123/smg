@@ -48,7 +48,7 @@ use crate::{
         explain::shadow::{
             ShadowCount, ShadowCounts, ShadowSide, Shadowed, ShadowsRead, SHADOW_FLOOR,
         },
-        framework::{DecisionScope, Filter, Picker, ShadowRows, TieBand},
+        framework::{undecided, DecisionScope, Filter, Picker, ShadowRows, TieBand},
         in_process::{lists::PublishedList, InProcess},
         prompt_hashes::HashSeeds,
         records::worker_id,
@@ -729,7 +729,8 @@ fn what_a_shadow_said_names_its_binding_its_kind_and_its_first_target() {
     let maker = Asks::of(asked, Some(&members));
     let now = Instant::now();
     let made = engine.members_of(members.lent());
-    let (decision, said) = super::decide(
+    let mut decision = undecided();
+    let said = super::decide(
         engine.loaded(),
         &mut asked,
         made,
@@ -739,6 +740,7 @@ fn what_a_shadow_said_names_its_binding_its_kind_and_its_first_target() {
         now,
         word,
         single::Unstepped,
+        &mut decision,
     );
     // The shadow's picker takes the row behind the live pick's: the live
     // pick's alternate.

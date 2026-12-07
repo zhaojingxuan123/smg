@@ -135,7 +135,7 @@ use crate::{
         affinity_feed::Feed,
         decision::{Decision, Overlap, Target},
         decision_engine::{TextKey, TokenKey},
-        framework::{undecided, NamedBy},
+        framework::{undecided, written, NamedBy, UNWRITTEN_ROOM},
         lease_events,
         prompt_hashes::PromptHashes,
         view::{
@@ -3822,7 +3822,9 @@ pub fn decide<'p>(
     let kept = |_: &RequestFacts<'_>, _: &[AffinityHolder], _: bool| None;
     // This call is handed no instant: a request that reaches a boundary of
     // a lent placement map reads the process clock, once. Its decision is
-    // asked once, so no naming handed it says its cap.
+    // asked once, so no naming handed it says its cap. The decision's room
+    // is this entry's own, which answers it as a value.
+    let mut decision = undecided();
     decide_hashed::<Never>(
         affinity,
         pool,
@@ -3838,7 +3840,10 @@ pub fn decide<'p>(
         &kept,
         Instant::now,
         |facts, _| decide(facts),
-    )
+        &mut decision,
+    );
+    debug_assert!(written(&decision), "{UNWRITTEN_ROOM}");
+    decision
 }
 
 /// What a caller of the lookup that names a request's holders says of the
@@ -3921,11 +3926,15 @@ impl Again for Never {
 /// ([`Table::decide_in_map`]), and by no other: the map's holders live and
 /// are written by that instant.
 ///
+/// The decision is written into `room`, which the caller lends, and the
+/// table states it there: no road of the lookup holds it in a place of its
+/// own.
+///
 /// [`Made::hashed_whole`]: super::made::Made::hashed_whole
 /// [`Engine::keeps_for`]: crate::engine::Engine::keeps_for
 #[expect(
     clippy::too_many_arguments,
-    reason = "what `decide` takes, the prompt's hashes where the request's making left them out, the pass's test of a holder, and the decision's instant"
+    reason = "what `decide` takes, the prompt's hashes where the request's making left them out, the pass's test of a holder, the decision's instant and its room"
 )]
 pub(super) fn decide_hashed<'p, 'h, A: Again>(
     affinity: &Affinity,
@@ -3942,7 +3951,8 @@ pub(super) fn decide_hashed<'p, 'h, A: Again>(
     kept: &impl Fn(&RequestFacts<'_>, &[AffinityHolder], bool) -> Option<Option<usize>>,
     now: impl FnOnce() -> Instant,
     mut decide: impl FnMut(&mut RequestFacts<'_>, bool) -> Decision,
-) -> Decision {
+    room: &mut Decision,
+) {
     // No binding of the phase reads affinity: one test, and no table.
     let unread = !spec.engine().needs_for_phase(facts.phase).affinity;
     debug_assert!(
@@ -3950,19 +3960,20 @@ pub(super) fn decide_hashed<'p, 'h, A: Again>(
         "a phase's needs hold the needs of each of its decisions"
     );
     if unread {
-        return decide(facts, false);
+        *room = decide(facts, false);
+        return;
     }
     if !facts.affinity.is_empty() || facts.named.is_some() {
         // Its host fed the decision itself. The pick states what that feed
         // says, where the request's own profile reads it.
-        let mut decision = decide(facts, false);
+        *room = decide(facts, false);
         if spec
             .engine()
             .profile_reads_affinity(facts.model, facts.phase)
         {
-            state(&mut decision, facts.feed(), facts, spec.block_size());
+            state(room, facts.feed(), facts, spec.block_size());
         }
-        return decision;
+        return;
     }
     debug_assert_eq!(workers.len(), ids.len(), "one id a worker of the list");
     let asked = Asked {
@@ -3978,10 +3989,10 @@ pub(super) fn decide_hashed<'p, 'h, A: Again>(
         pool.with_table(&asked, |table| {
             let keys = (token_key, text_key);
             table.decide::<A>(
-                workers, facts, places, buffers, keys, sends_to, hashed, kept, now, decide,
-            )
-        })
-    })
+                workers, facts, places, buffers, keys, sends_to, hashed, kept, now, decide, room,
+            );
+        });
+    });
 }
 
 /// [`decide`] behind an answer made ahead of the lookup, a pin the keyed
@@ -4006,7 +4017,8 @@ pub(super) fn decide_behind<'p, 'h>(
     now: impl FnOnce() -> Instant,
     leaves: u64,
     made: Decision,
-) -> Decision {
+    room: &mut Decision,
+) {
     decide_hashed::<Never>(
         affinity,
         pool,
@@ -4026,7 +4038,8 @@ pub(super) fn decide_behind<'p, 'h>(
         &|_, _, _| None,
         now,
         |_, _| made,
-    )
+        room,
+    );
 }
 
 /// The deepest prefix of a request that a worker of its list holds by the
@@ -4973,10 +4986,11 @@ impl Table {
     /// table leaves the test to its draw ([`Self::draw_asks`]) and the
     /// request is held to no places: its own draw asks the test, and it is
     /// asked once more where the draw refused the naming
-    /// ([`Self::asked_again`], [`Self::sent_drawn`]).
+    /// ([`Self::asked_again`], [`Self::sent_drawn`]). The decision is
+    /// written into `room` ([`decide_hashed`]).
     #[expect(
         clippy::too_many_arguments,
-        reason = "the list, the request's facts and its places, the buffers, its entry in each tree and the target its caller takes, its hashes where its making left them out, the pass's test of a holder, the decision's instant, and the decision"
+        reason = "the list, the request's facts and its places, the buffers, its entry in each tree and the target its caller takes, its hashes where its making left them out, the pass's test of a holder, the decision's instant, the decision and its room"
     )]
     fn decide<'p, 'h, A: Again>(
         &self,
@@ -4993,9 +5007,11 @@ impl Table {
         kept: &impl Fn(&RequestFacts<'_>, &[AffinityHolder], bool) -> Option<Option<usize>>,
         now: impl FnOnce() -> Instant,
         mut decide: impl FnMut(&mut RequestFacts<'_>, bool) -> Decision,
-    ) -> Decision {
+        room: &mut Decision,
+    ) {
         if !self.reads {
-            return decide(facts, false);
+            *room = decide(facts, false);
+            return;
         }
         if self.cap == 0 {
             // The fill reads the prompt's hashes: the list is asked for.
@@ -5003,7 +5019,7 @@ impl Table {
             let facts = whole.as_ref().unwrap_or(facts);
             // A column says no cap.
             let decide = |facts: &mut RequestFacts<'_>| decide(facts, false);
-            return self.decide_by_column(facts, buffers, sends_to, decide);
+            return self.decide_by_column(facts, buffers, sends_to, decide, room);
         }
         if let Some(placed) = self.placed.as_ref() {
             // The host lends the place a map: the entry is asked for once,
@@ -5014,7 +5030,7 @@ impl Table {
             let facts = &*facts;
             let decide = |facts: &mut RequestFacts<'_>| decide(facts, false);
             return self.decide_in_map(
-                lent, kept, now, sends_to, workers, facts, places, buffers, decide,
+                lent, kept, now, sends_to, workers, facts, places, buffers, decide, room,
             );
         }
         // The entry is asked for where the host lends the place a tree,
@@ -5040,7 +5056,7 @@ impl Table {
                 });
             };
             let tree = (walk, sends_to, kept);
-            return self.decide_in_tree::<A>(tree, workers, facts, places, buffers, decide);
+            return self.decide_in_tree::<A>(tree, workers, facts, places, buffers, decide, room);
         }
         // A request hashed by its text is asked for its entry where the
         // host lends the place a string tree, once.
@@ -5081,7 +5097,7 @@ impl Table {
                 });
             };
             let tree = (walk, sends_to, kept);
-            return self.decide_in_tree::<A>(tree, workers, facts, places, buffers, decide);
+            return self.decide_in_tree::<A>(tree, workers, facts, places, buffers, decide, room);
         }
         // The naming reads the prompt's hashes for the record and for the
         // index's lookup: the list is asked for by the table's answer for
@@ -5096,13 +5112,12 @@ impl Table {
         // places: the draw holds the holders named to the pass's filters.
         // Any other is asked behind the test.
         let full = buffers.holders.len() >= self.cap;
-        let mut decision;
         if A::ASKS && full && self.draw_asks_looked && places.is_none() {
             let named = AffinityRows {
                 cap: Cap::Filled,
                 ..self.named_rows(buffers)
             };
-            decision = decide(
+            *room = decide(
                 &mut RequestFacts {
                     named: Some(named),
                     ..*facts
@@ -5111,11 +5126,11 @@ impl Table {
             );
             // A pick of no target is no decision: the draw refused each
             // holder of the naming, or a road asked no filter about one.
-            if let Some(tested) = decision.asks_again() {
+            if let Some(tested) = room.asks_again() {
                 let mut capped = |facts: &mut RequestFacts<'_>| decide(facts, true);
-                decision = self.asked_again(tested, facts, places, buffers, kept, &mut capped);
+                *room = self.asked_again(tested, facts, places, buffers, kept, &mut capped);
             } else {
-                self.state_named(&mut decision, named, facts);
+                self.state_named(room, named, facts);
             }
         } else {
             // Every other naming runs the code it ran. One under its cap
@@ -5126,17 +5141,17 @@ impl Table {
                 self.name_kept(facts, places, buffers, kept, false);
             }
             let named = self.named_rows(buffers);
-            decision = decide(
+            *room = decide(
                 &mut RequestFacts {
                     named: Some(named),
                     ..*facts
                 },
                 false,
             );
-            self.state_named(&mut decision, named, facts);
+            self.state_named(room, named, facts);
         }
         let (Some(read), Some(record)) = (read, self.record.as_ref()) else {
-            return decision;
+            return;
         };
         // The record takes an entry for the worker it speaks for on this
         // request, by the word it was read by ([`Self::recorded`]). On one
@@ -5146,8 +5161,8 @@ impl Table {
         // Behind a read under an accounting time the write states its
         // pick's instant.
         let (kind, reader) = (facts.hash_kind, read.reader);
-        let Some(target) = sent_target(&decision, sends_to) else {
-            return decision;
+        let Some(target) = sent_target(room, sends_to) else {
+            return;
         };
         match self.speaks(kind, reader, Some(target.position)) {
             Speaks::No => {}
@@ -5161,7 +5176,6 @@ impl Table {
                 write_picked(record, buffers, &read, held, target.id, stamp);
             }
         }
-        decision
     }
 
     /// The decision of a request whose first ask made none
@@ -5355,7 +5369,12 @@ impl Table {
     /// ahead of a decision that is asked once, and behind the refusal of
     /// one that may be asked again (`A`, [`Again`]), whose own draw asks
     /// the test first where the table leaves it that
-    /// ([`Self::sent_drawn`]).
+    /// ([`Self::sent_drawn`]). The decision is written into `room`, inside
+    /// the walk, and stated there.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the tree's walk with its caller's two words, the list, the request's facts and its places, the buffers, the decision and its room"
+    )]
     fn decide_in_tree<'w, A: Again>(
         &self,
         (walk, sends_to, kept): (
@@ -5368,11 +5387,12 @@ impl Table {
         places: Option<&[u32]>,
         buffers: &mut Buffers,
         mut decide: impl FnMut(&mut RequestFacts<'_>, bool) -> Decision,
-    ) -> Decision {
-        // The decision is handed back as its maker returns it, and stated
-        // where its caller keeps it. Stated here, in a place of this
-        // closure's own, it was copied once more on its way to that room:
-        // 30 instructions, counted with Callgrind.
+        room: &mut Decision,
+    ) {
+        // The decision is written into the room its keeper lends, inside
+        // the tree's walk, and stated there. Kept in a place of this
+        // function's own it was copied twice more on its way to that room:
+        // 30 instructions each, counted with Callgrind.
         let mut decide_over =
             |buffers: &mut Buffers, holders: &[TenantId], tree: Option<TreeMatch>, blocks: u32| {
                 // A match of anything behind the marker names its workers,
@@ -5403,21 +5423,21 @@ impl Table {
                     false,
                 )
             };
-        let mut decided = None;
+        let mut made = false;
         walk(&mut |holders, tree, blocks| {
             let tree = Some(tree);
-            let decision = decided.insert(decide_over(buffers, holders, tree, blocks));
-            self.state_named(decision, self.named_with(buffers, tree), facts);
-            sent_address(workers, decision, &sends_to)
+            *room = decide_over(buffers, holders, tree, blocks);
+            made = true;
+            self.state_named(room, self.named_with(buffers, tree), facts);
+            sent_address(workers, room, &sends_to)
         });
         // The tree asks for the worker once, so the decision was made
         // there. Were it not asked, the request is decided here, with no
         // holder named and nothing written: its pick states a miss.
-        decided.unwrap_or_else(|| {
-            let mut decision = decide_over(buffers, &[], None, 0);
-            self.state_named(&mut decision, self.named_with(buffers, None), facts);
-            decision
-        })
+        if !made {
+            *room = decide_over(buffers, &[], None, 0);
+            self.state_named(room, self.named_with(buffers, None), facts);
+        }
     }
 
     /// One decision of a request inside the placement map its host lends
@@ -5485,7 +5505,7 @@ impl Table {
     /// [`Engine::keeps_for`]: crate::engine::Engine::keeps_for
     #[expect(
         clippy::too_many_arguments,
-        reason = "the map with the request's entry in it, the pass's test of a holder, the decision's instant, the target the caller takes, the list, the request's facts and its places, the buffers, and the decision"
+        reason = "the map with the request's entry in it, the pass's test of a holder, the decision's instant, the target the caller takes, the list, the request's facts and its places, the buffers, the decision and its room"
     )]
     fn decide_in_map(
         &self,
@@ -5498,7 +5518,8 @@ impl Table {
         places: Option<&[u32]>,
         buffers: &mut Buffers,
         mut decide: impl FnMut(&mut RequestFacts<'_>) -> Decision,
-    ) -> Decision {
+        room: &mut Decision,
+    ) {
         // What the request reaches of the map: its ids behind the marker,
         // and the boundaries at most their number.
         let reached = lent.as_ref().and_then(|(placed, key)| {
@@ -5546,7 +5567,7 @@ impl Table {
         let tree = reached
             .map(|((_, _, ids, _), _)| TreeMatch::head(count(head.unwrap_or(0)), count(ids.len())));
         let named = self.named_with(buffers, tree);
-        let mut decision = decide(&mut RequestFacts {
+        *room = decide(&mut RequestFacts {
             named: Some(named),
             ..*facts
         });
@@ -5557,14 +5578,13 @@ impl Table {
         // worker the head named states the head ([`Self::states_head`]).
         debug_assert!(!self.states, "the table of a lent map states no share");
         if self.states_head {
-            state_head(&mut decision, named);
+            state_head(room, named);
         }
         if let Some(((placed, marker, ids, reached), now)) = reached {
-            if let Some(address) = sent_address(workers, &decision, &sends_to) {
+            if let Some(address) = sent_address(workers, room, &sends_to) {
                 record_in(&placed.map, marker, ids, reached, address, now, placed.ttl);
             }
         }
-        decision
     }
 
     /// One decision of a profile that reads the column whole: the fill, the
@@ -5575,30 +5595,26 @@ impl Table {
         buffers: &mut Buffers,
         sends_to: impl Fn(&Target) -> bool,
         decide: impl FnOnce(&mut RequestFacts<'_>) -> Decision,
-    ) -> Decision {
+        room: &mut Decision,
+    ) {
         // The column leaves the buffers while the fill writes the others.
         // A single decision reads by the word its table read.
         let mut column = mem::take(&mut buffers.column);
         let read = self.fill(facts, self.reader, buffers, &mut column, self.column.len());
-        let mut decision = decide(&mut RequestFacts {
+        *room = decide(&mut RequestFacts {
             affinity: column.rows(),
             ..*facts
         });
         if self.states {
-            state(
-                &mut decision,
-                Feed::Column(column.rows()),
-                facts,
-                self.block,
-            );
+            state(room, Feed::Column(column.rows()), facts, self.block);
         }
         buffers.column = column;
         let (Some(read), Some(record)) = (read, self.record.as_ref()) else {
-            return decision;
+            return;
         };
         let (kind, reader) = (facts.hash_kind, read.read.reader);
-        let Some(target) = sent_target(&decision, sends_to) else {
-            return decision;
+        let Some(target) = sent_target(room, sends_to) else {
+            return;
         };
         let held = |buffers: &Buffers| {
             let sent = buffers.column.rows().get(target.position as usize);
@@ -5615,7 +5631,6 @@ impl Table {
                 write_picked(record, buffers, &read.read, held, target.id, stamp);
             }
         }
-        decision
     }
 }
 

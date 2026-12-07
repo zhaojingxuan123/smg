@@ -23,7 +23,8 @@ impl Bed {
         kept: impl Fn(&RequestFacts<'_>, &[AffinityHolder]) -> Option<Option<usize>>,
     ) -> Named {
         let mut named = None;
-        let decision = decide_hashed::<Never>(
+        let mut decision = undecided();
+        decide_hashed::<Never>(
             &self.affinity,
             &self.pool,
             &self.spec,
@@ -45,7 +46,9 @@ impl Bed {
                 named = facts.named.map(Named::of);
                 shed()
             },
+            &mut decision,
         );
+        assert!(written(&decision), "{UNWRITTEN_ROOM}");
         assert!(decision.pick().is_none());
         named.expect("rows named")
     }
@@ -580,7 +583,8 @@ fn the_public_entry_asks_a_full_sample_no_test() {
 fn a_pins_answer_handed_through_the_lookup_asks_no_test() {
     let stated = |sample: u32| {
         let (bed, asked) = refused_bed(sample, &[(0, 4), (1, 2)]);
-        let decision = decide_behind(
+        let mut decision = undecided();
+        decide_behind(
             &bed.affinity,
             &bed.pool,
             &bed.spec,
@@ -594,6 +598,7 @@ fn a_pins_answer_handed_through_the_lookup_asks_no_test() {
             Instant::now,
             bed.affinity.leaves(),
             picked(1, bed.ids[1]),
+            &mut decision,
         );
         let pick = decision.pick().expect("the pin's pick");
         pick.overlap().blocks

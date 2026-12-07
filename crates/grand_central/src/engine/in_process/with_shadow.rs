@@ -224,31 +224,31 @@ impl Beside {
 }
 
 /// The issue of one single request's decision that left `said` beside
-/// itself ([`Beside`]). A decision beside which its binding's shadow said
-/// a word is issued as any is ([`single::issued`]). The pick of one whose
+/// itself ([`Beside`]), where the decision stands: in `answer`, the room
+/// its pass lent. A decision beside which its binding's shadow said a word
+/// is issued as any is ([`single::issued_in`]). The pick of one whose
 /// request a limit of tokens charged is issued a lease whatever the
-/// document hears of one ([`single::issued_kept`]). The shadow's word is
-/// counted behind the issue ([`count`]). A stage that panics at the issue
-/// is held there: the decision stands and its shadow is counted.
+/// document hears of one ([`single::issued_kept`]). The shadow's word
+/// is counted behind the issue ([`count`]). A stage that panics at the
+/// issue is held there: the decision stands and its shadow is counted.
 ///
 /// Out of line: the path of a decision that leaves nothing holds no part
 /// of this one.
 #[inline(never)]
 pub(super) fn issued(
     own: Loaded<'_, '_>,
-    decision: Decision,
+    answer: &mut DecideOutcome,
     request: &Request<'_>,
     now: Instant,
     said: Beside,
-) -> DecideOutcome {
-    let decided = match said {
-        Beside::Shadow(_) => single::issued(own, decision, request, now),
-        Beside::Kept(_) => single::issued_kept(own, decision, request, now),
-    };
+) {
+    match said {
+        Beside::Shadow(_) => single::issued_in(own, answer, request, now),
+        Beside::Kept(_) => single::issued_kept(own, answer, request, now),
+    }
     if let Some(said) = said.shadow() {
         count(own, said, ShadowSide::Single);
     }
-    decided
 }
 
 impl Loaded<'_, '_> {
@@ -338,7 +338,8 @@ impl InProcess {
 /// placement map its host lends ([`single::decide`]): the live answer is
 /// the one the binding would give with no shadow.
 ///
-/// The answer is the live decision's. A request refused ahead of the whole
+/// The live decision is written into `room`, which the caller lends, and
+/// what the shadow said is answered. A request refused ahead of the whole
 /// decision has no shadow decision: no profile decided it. Nothing is
 /// issued here, and no shadow decision is counted. A shadow's panic is
 /// counted here, with the engine's faults, whatever becomes of the lease
@@ -387,32 +388,33 @@ pub(super) fn decide<S: Stepped>(
     now: Instant,
     binding: (u32, ShadowRows),
     stepped: S,
-) -> (Decision, Option<Shadowed>) {
+    room: &mut Decision,
+) -> Option<Shadowed> {
     let spec = &own.document.spec;
     // One test tells the three words of a model whose requests ask by the
     // request from a binding's position: a shadowed request pays what it
     // paid under the one word.
     if binding.0 >= Engine::SHADOW_BY_REQUEST.0 {
         let engine = spec.engine();
-        // Each word returns its own decision: one value of them all would
-        // be copied into the answer.
+        // Each word writes its own decision into the room its caller
+        // lends.
         if binding.0 == Engine::BY_REQUEST.0 {
             // The word says a binding of the phase reads holders: the
             // request's own profile is all that is asked.
             let own_rows = engine.reads_holders_itself(&request.facts);
             let whole = stepped.whole(single::ByRequest(own_rows));
-            let decision = single::decide(own, request, members, maker, late, loads, now, whole);
-            return (decision, None);
+            single::decide(own, request, members, maker, late, loads, now, whole, room);
+            return None;
         }
         let rows = engine.names_holders(&request.facts);
         if binding.0 == Engine::SHADOW_BY_REQUEST.0 {
             return by_request(
-                own, request, members, maker, late, loads, now, rows, stepped,
+                own, request, members, maker, late, loads, now, rows, stepped, room,
             );
         }
         let whole = stepped.whole(single::SecondByRequest(rows));
-        let decision = single::decide(own, request, members, maker, late, loads, now, whole);
-        return (decision, None);
+        single::decide(own, request, members, maker, late, loads, now, whole, room);
+        return None;
     }
     let mut outcome = Shadow::NotDue;
     let lends = |shadow| maker.shadow_ring(spec, shadow);
@@ -421,8 +423,8 @@ pub(super) fn decide<S: Stepped>(
         host_named: request.facts.named.is_some(),
         outcome: &mut outcome,
     });
-    let decision = single::decide(own, request, members, maker, late, loads, now, whole);
-    (decision, said_by(own, outcome))
+    single::decide(own, request, members, maker, late, loads, now, whole, room);
+    said_by(own, outcome)
 }
 
 /// What a shadow's `outcome` leaves its caller to count: the word it said,
@@ -468,7 +470,8 @@ fn by_request<S: Stepped>(
     now: Instant,
     rows: u16,
     stepped: S,
-) -> (Decision, Option<Shadowed>) {
+    room: &mut Decision,
+) -> Option<Shadowed> {
     let spec = &own.document.spec;
     let mut outcome = Shadow::NotDue;
     let lends = |shadow| maker.shadow_ring(spec, shadow);
@@ -477,8 +480,8 @@ fn by_request<S: Stepped>(
         lends: &lends,
         outcome: &mut outcome,
     });
-    let decision = single::decide(own, request, members, maker, late, loads, now, whole);
-    (decision, said_by(own, outcome))
+    single::decide(own, request, members, maker, late, loads, now, whole, room);
+    said_by(own, outcome)
 }
 
 /// Counts what a shadow said, for its binding, in the table of the place

@@ -91,7 +91,7 @@ thread_local! {
 ///
 /// `stepped` is the road's word of a step taken inside the decision
 /// ([`Stepped`]), handed on to the function that states the decision's
-/// form.
+/// form. The decision is written into `room`, which the caller lends.
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
@@ -107,7 +107,8 @@ pub(super) fn decide<'a, S: Stepped>(
     now: Instant,
     said: &mut Option<Beside>,
     stepped: S,
-) -> Decision {
+    room: &mut Decision,
+) {
     let spec = &own.document.spec;
     let (mask, at) = spec.engine().labels_lent(&request.facts);
     if mask == 0 {
@@ -116,10 +117,10 @@ pub(super) fn decide<'a, S: Stepped>(
         // binding found here.
         return match at {
             Some(at) => lent(
-                own, request, at, members, maker, late, loads, now, said, stepped,
+                own, request, at, members, maker, late, loads, now, said, stepped, room,
             ),
             None => behind(
-                own, request, members, maker, late, loads, now, said, stepped,
+                own, request, members, maker, late, loads, now, said, stepped, room,
             ),
         };
     }
@@ -129,26 +130,27 @@ pub(super) fn decide<'a, S: Stepped>(
         // The labels left the request no worker, and the shed is theirs
         // to name.
         if cut.is_empty() && names_the_shed(request, members) {
-            return single::shed(own, request, ShedReason::NoEndpoints, BINDING_LABELS);
+            *room = single::shed(own, request, ShedReason::NoEndpoints, BINDING_LABELS);
+            return;
         }
         request.constraints.places = Some(cut);
-        let decision = match at {
+        match at {
             Some(at) => lent(
-                own, request, at, members, maker, late, loads, now, said, stepped,
+                own, request, at, members, maker, late, loads, now, said, stepped, room,
             ),
             None => behind(
-                own, request, members, maker, late, loads, now, said, stepped,
+                own, request, members, maker, late, loads, now, said, stepped, room,
             ),
-        };
+        }
         request.constraints.places = None;
-        return decision;
+        return;
     };
     let mut meet = MEET.take();
     let places = records.carrying_among(mask, Some(stated), &mut meet);
     // The labels left the request no worker, and the shed is theirs to
     // name. Any other request they leave no place is decided as it stands.
-    let decision = if places.is_empty() && names_the_shed(request, members) {
-        single::shed(own, request, ShedReason::NoEndpoints, BINDING_LABELS)
+    if places.is_empty() && names_the_shed(request, members) {
+        *room = single::shed(own, request, ShedReason::NoEndpoints, BINDING_LABELS);
     } else {
         let mut held = Request {
             constraints: Constraints {
@@ -157,19 +159,17 @@ pub(super) fn decide<'a, S: Stepped>(
             },
             ..*request
         };
-        let decision = match at {
+        match at {
             Some(at) => lent(
-                own, &mut held, at, members, maker, late, loads, now, said, stepped,
+                own, &mut held, at, members, maker, late, loads, now, said, stepped, room,
             ),
             None => behind(
-                own, &mut held, members, maker, late, loads, now, said, stepped,
+                own, &mut held, members, maker, late, loads, now, said, stepped, room,
             ),
-        };
+        }
         signals::hand_back(request, &held);
-        decision
-    };
+    }
     MEET.set(meet);
-    decision
 }
 
 /// Whether the shed of a request the labels leave no place is the labels'
@@ -219,11 +219,12 @@ fn lent<S: Stepped>(
     now: Instant,
     said: &mut Option<Beside>,
     stepped: S,
-) -> Decision {
+    room: &mut Decision,
+) {
     let _lending = own.document.spec.engine().lend_binding(&request.facts, at);
     behind(
-        own, request, members, maker, late, loads, now, said, stepped,
-    )
+        own, request, members, maker, late, loads, now, said, stepped, room,
+    );
 }
 
 /// The decision behind the labels' road, of the request as it now stands.
@@ -249,15 +250,18 @@ fn behind<S: Stepped>(
     now: Instant,
     said: &mut Option<Beside>,
     stepped: S,
-) -> Decision {
+    room: &mut Decision,
+) {
     let spec = &own.document.spec;
     let (model, phase) = (request.facts.model, request.facts.phase);
     if own.document.signals && members.reads_signal(spec, model, phase) {
         return with_cells(
-            own, request, members, maker, late, loads, now, said, stepped,
+            own, request, members, maker, late, loads, now, said, stepped, room,
         );
     }
-    own.decide_with_loads(request, members, maker, late, loads, now, said, stepped)
+    own.decide_with_loads(
+        request, members, maker, late, loads, now, said, stepped, room,
+    );
 }
 
 /// [`behind`] for a request whose profile reads a named signal: the copy
@@ -279,10 +283,11 @@ fn with_cells<S: Stepped>(
     now: Instant,
     said: &mut Option<Beside>,
     stepped: S,
-) -> Decision {
+    room: &mut Decision,
+) {
     signals::lend(
-        own, request, members, maker, late, loads, now, said, stepped,
-    )
+        own, request, members, maker, late, loads, now, said, stepped, room,
+    );
 }
 
 impl InProcess {

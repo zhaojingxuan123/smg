@@ -7,7 +7,10 @@
 //! decision as under any document.
 
 use super::{super::bare::of_tokens, *};
-use crate::engine::{framework::InTheWay, in_process::hold::NoAsker};
+use crate::engine::{
+    framework::{undecided, InTheWay},
+    in_process::hold::NoAsker,
+};
 
 /// A scorer that says it reads of a request its seed and the decision's
 /// instant alone, and scores a row by its place in its list, a later place
@@ -324,8 +327,17 @@ fn held_by_its_binding(
         let mut whole = loaded.made(&made, true, true);
         whole.facts.seed = seed;
         let mut said = None;
-        let decision =
-            loaded.decide_made(&made, Some(&made), NoAsker, &mut whole, own, now, &mut said);
+        let mut decision = undecided();
+        loaded.decide_made(
+            &made,
+            Some(&made),
+            NoAsker,
+            &mut whole,
+            own,
+            now,
+            &mut said,
+            &mut decision,
+        );
         assert!(said.is_none(), "no shadow");
         let first = picked(&decision).and_then(|pick| {
             let first = pick.targets.first();

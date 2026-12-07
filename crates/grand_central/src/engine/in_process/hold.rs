@@ -1036,7 +1036,9 @@ fn filed<'m>(
 /// admission step, and behind a pass the decision every request of such a
 /// document takes ([`binding_labels::decide`]). A request that books its
 /// part is decided here, so that its booking is kept behind its pick
-/// ([`Booking::keep`]) or ended where the decision placed it nowhere.
+/// ([`Booking::keep`]) or ended where the decision placed it nowhere. The
+/// decision is written into `room`, which the caller lends, and so is the
+/// step's own answer: the booking is kept behind the pick there.
 ///
 /// `asker` is what a controller says of the ask beside its request. With
 /// none the request is a host's own: the ticket is the one its placing
@@ -1066,7 +1068,8 @@ pub(super) fn single<'a>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     said: &mut Option<Beside>,
-) -> Decision {
+    room: &mut Decision,
+) {
     if load_limits.sized() {
         let load_limits = Some(load_limits);
         return single_sized(
@@ -1081,6 +1084,7 @@ pub(super) fn single<'a>(
             loads,
             now,
             said,
+            room,
         );
     }
     let booking = match step(
@@ -1094,18 +1098,20 @@ pub(super) fn single<'a>(
         true,
     ) {
         Step::Go => None,
-        Step::Answer(decision) => return decision,
+        Step::Answer(decision) => {
+            *room = decision;
+            return;
+        }
         Step::Booked(booking) => Some(booking),
     };
     let unstepped = single::Unstepped;
-    let mut decision = binding_labels::decide(
-        own, request, members, maker, late, loads, now, said, unstepped,
+    binding_labels::decide(
+        own, request, members, maker, late, loads, now, said, unstepped, room,
     );
     if let Some(booking) = booking {
-        let key = Key::Seed(decision.trace().seed);
-        booking.keep(own, FIRST, key, &mut decision);
+        let key = Key::Seed(room.trace().seed);
+        booking.keep(own, FIRST, key, room);
     }
-    decision
 }
 
 /// The share of its prompt that the deepest holder of a request holds,
@@ -1362,11 +1368,12 @@ fn single_sized<'a>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     said: &mut Option<Beside>,
-) -> Decision {
+    room: &mut Decision,
+) {
     if request.facts.attempt != 0 || !first_ask(late) {
         let unstepped = single::Unstepped;
         return binding_labels::decide(
-            own, request, members, maker, late, loads, now, said, unstepped,
+            own, request, members, maker, late, loads, now, said, unstepped, room,
         );
     }
     let mut taken = None;
@@ -1384,8 +1391,8 @@ fn single_sized<'a>(
             }
         })
     });
-    let mut decision = binding_labels::decide(
-        own, request, members, maker, late, loads, now, said, stepped,
+    binding_labels::decide(
+        own, request, members, maker, late, loads, now, said, stepped, room,
     );
     let facts = &request.facts;
     let unnamed = || match (owing, load_limits) {
@@ -1399,16 +1406,15 @@ fn single_sized<'a>(
     };
     let step = taken.unwrap_or_else(unnamed);
     if let Some(owing) = owing {
-        return charged_behind(own, step, decision, owing.word.get(), said);
+        return charged_behind(own, step, room, owing.word.get(), said);
     }
     match step {
-        Step::Answer(answer) => answer,
+        Step::Answer(answer) => *room = answer,
         Step::Booked(booking) => {
-            let key = Key::Seed(decision.trace().seed);
-            booking.keep(own, FIRST, key, &mut decision);
-            decision
+            let key = Key::Seed(room.trace().seed);
+            booking.keep(own, FIRST, key, room);
         }
-        Step::Go => decision,
+        Step::Go => {}
     }
 }
 
@@ -1419,7 +1425,8 @@ fn single_sized<'a>(
 /// word names a limit of tokens says so beside its decision
 /// ([`Beside::keep`]), as one that the limits' step charged ahead of its
 /// decision does: its pick keeps its lease, and that lease's end trues
-/// the limit up.
+/// the limit up. The decision stands in `room`, where an answer of the
+/// step's takes its place.
 ///
 /// Cold and out of line, as [`owing_step`] is.
 #[cold]
@@ -1427,27 +1434,24 @@ fn single_sized<'a>(
 fn charged_behind(
     own: Loaded<'_, '_>,
     step: Step<'_>,
-    mut decision: Decision,
+    room: &mut Decision,
     word: Charged,
     said: &mut Option<Beside>,
-) -> Decision {
-    let decision = match step {
-        Step::Answer(answer) => answer,
+) {
+    match step {
+        Step::Answer(answer) => *room = answer,
         Step::Booked(booking) => {
-            let key = Key::Seed(decision.trace().seed);
-            booking.keep_charged(own, FIRST, key, &mut decision, word);
-            decision
+            let key = Key::Seed(room.trace().seed);
+            booking.keep_charged(own, FIRST, key, room, word);
         }
         Step::Go => {
-            let key = Key::Seed(decision.trace().seed);
-            charged(own, &decision, key, word);
-            decision
+            let key = Key::Seed(room.trace().seed);
+            charged(own, room, key, word);
         }
-    };
+    }
     if word.any() {
         Beside::keep(said);
     }
-    decision
 }
 
 /// What a decision's form is answered at its step ([`single::SteppedBy`]):
@@ -1499,10 +1503,11 @@ pub(super) fn single_charged<'a>(
     now: Instant,
     said: &mut Option<Beside>,
     word: Charged,
-) -> Decision {
+    room: &mut Decision,
+) {
     if load_limits.sized() {
         let load_limits = Some(load_limits);
-        let decision = single_sized(
+        single_sized(
             own,
             load_limits,
             None,
@@ -1514,9 +1519,10 @@ pub(super) fn single_charged<'a>(
             loads,
             now,
             said,
+            room,
         );
-        charged(own, &decision, Key::Seed(decision.trace().seed), word);
-        return decision;
+        charged(own, room, Key::Seed(room.trace().seed), word);
+        return;
     }
     let booking = match step(
         own,
@@ -1529,19 +1535,21 @@ pub(super) fn single_charged<'a>(
         true,
     ) {
         Step::Go => None,
-        Step::Answer(decision) => return decision,
+        Step::Answer(decision) => {
+            *room = decision;
+            return;
+        }
         Step::Booked(booking) => Some(booking),
     };
     let unstepped = single::Unstepped;
-    let mut decision = binding_labels::decide(
-        own, request, members, maker, late, loads, now, said, unstepped,
+    binding_labels::decide(
+        own, request, members, maker, late, loads, now, said, unstepped, room,
     );
-    let key = Key::Seed(decision.trace().seed);
+    let key = Key::Seed(room.trace().seed);
     match booking {
-        Some(booking) => booking.keep_charged(own, FIRST, key, &mut decision, word),
-        None => charged(own, &decision, key, word),
+        Some(booking) => booking.keep_charged(own, FIRST, key, room, word),
+        None => charged(own, room, key, word),
     }
-    decision
 }
 
 /// The decision of a made single request whose limits charge it by its
@@ -1571,7 +1579,8 @@ pub(super) fn single_estimated<'a>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     said: &mut Option<Beside>,
-) -> Decision {
+    room: &mut Decision,
+) {
     let load_limits = admitted::held_by(own, &request.facts, &[members], loads, now);
     let owing = Owing {
         owed,
@@ -1590,7 +1599,8 @@ pub(super) fn single_estimated<'a>(
         loads,
         now,
         said,
-    )
+        room,
+    );
 }
 
 /// A pair's admission step ahead of its first decision, by the lists of

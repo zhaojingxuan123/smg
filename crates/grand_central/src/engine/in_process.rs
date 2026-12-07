@@ -136,8 +136,8 @@ use super::{
     },
     explain::shadow::Shadowed,
     framework::{
-        release, AloneAsks, AloneProfile, Apart, Canary, Engine, Issuing, NotAlone, OwnPicker,
-        Picker, Place, PoolWord, ShadowRows,
+        release, undecided, written, AloneAsks, AloneProfile, Apart, Canary, Engine, Issuing,
+        NotAlone, OwnPicker, Picker, Place, PoolWord, ShadowRows, UNWRITTEN_ROOM,
     },
     lease_events,
     prompt_hashes::{HashSeeds, PromptHashes},
@@ -2469,8 +2469,20 @@ impl Loaded<'_, '_> {
                     // The engine's own value of the list, asked of its
                     // cell.
                     let members = own.members_of(lent);
-                    let decided =
-                        own.decide_made(maker, None, asker, &mut request, members, now, &mut said);
+                    // The decision's room is this entry's own, which
+                    // answers it as a value.
+                    let mut decided = undecided();
+                    own.decide_made(
+                        maker,
+                        None,
+                        asker,
+                        &mut request,
+                        members,
+                        now,
+                        &mut said,
+                        &mut decided,
+                    );
+                    debug_assert!(written(&decided), "{UNWRITTEN_ROOM}");
                     Ok(decided)
                 }
                 // A pair is decided at its prefill, over its host's two
@@ -2802,10 +2814,15 @@ impl Loaded<'_, '_> {
     /// and the hold of an admission read on that call's road and no other
     /// decision does ([`Self::decide_without_lease_beside`]). A host's own
     /// call hands a value of no size for it ([`NoAsker`]), and so no word.
+    ///
+    /// The decision is written into `room`, which the keeper of the
+    /// request's answer lends, and every road behind this hands that room
+    /// on. Handed back as a value, the decision was copied where it met
+    /// the keeper's room.
     #[inline]
     #[expect(
         clippy::too_many_arguments,
-        reason = "a made request, its list, its maker and the request its call made, its asker, the instant and the shadow's word"
+        reason = "a made request, its list, its maker and the request its call made, its asker, the instant, the shadow's word and the decision's room"
     )]
     fn decide_made<'a, 'k>(
         self,
@@ -2816,7 +2833,8 @@ impl Loaded<'_, '_> {
         members: &'a PoolMembers,
         now: Instant,
         said: &mut Option<Beside>,
-    ) -> super::decision::Decision {
+        room: &mut super::decision::Decision,
+    ) {
         let read = self.loads_read(maker);
         let loads = read.snapshot();
         // Under a document that asks a word ahead the list's word says
@@ -2828,10 +2846,14 @@ impl Loaded<'_, '_> {
         let spec = &self.document.spec;
         let (model, phase) = (request.facts.model, request.facts.phase);
         if self.document.asks_ahead && members.asks_ahead(spec, model, phase) {
-            return signals::decide(self, request, members, maker, late, asker, loads, now, said);
+            return signals::decide(
+                self, request, members, maker, late, asker, loads, now, said, room,
+            );
         }
         let unstepped = single::Unstepped;
-        self.decide_with_loads(request, members, maker, late, loads, now, said, unstepped)
+        self.decide_with_loads(
+            request, members, maker, late, loads, now, said, unstepped, room,
+        );
     }
 
     /// States the place `at` as the calling thread's word over the facts
@@ -2874,11 +2896,12 @@ impl Loaded<'_, '_> {
     /// `stepped` is the road's word of a step taken inside the decision
     /// ([`single::Stepped`]): the form stated here runs behind it. Every
     /// caller but the hold's states none, and its copy of this function is
-    /// the code it was.
+    /// the code it was. The decision is written into `room`
+    /// ([`Self::decide_made`]).
     #[inline]
     #[expect(
         clippy::too_many_arguments,
-        reason = "a made request, its list, its maker and the request its call made, the loads, the instant, the shadow's word and the road's word of a step"
+        reason = "a made request, its list, its maker and the request its call made, the loads, the instant, the shadow's word, the road's word of a step and the decision's room"
     )]
     fn decide_with_loads<S: single::Stepped>(
         self,
@@ -2890,7 +2913,8 @@ impl Loaded<'_, '_> {
         now: Instant,
         said: &mut Option<Beside>,
         stepped: S,
-    ) -> super::decision::Decision {
+        room: &mut super::decision::Decision,
+    ) {
         // Under a document that names a shadow or a canary the list's word
         // says whether this binding does. So it says which model's requests
         // are named their holders by the request, under a document that
@@ -2909,19 +2933,19 @@ impl Loaded<'_, '_> {
                     // the statement stands out of line.
                     return match canary.ring_of_its_own().zip(late) {
                         None => by_canary::decide(
-                            self, request, members, maker, late, loads, now, stepped,
+                            self, request, members, maker, late, loads, now, stepped, room,
                         ),
                         Some((profile, made)) => by_canary::decide_apart(
-                            self, profile, made, request, members, maker, loads, now, stepped,
+                            self, profile, made, request, members, maker, loads, now, stepped, room,
                         ),
                     };
                 }
                 Second::Shadow(Some(binding)) | Second::Canary(_, Some(binding)) => {
-                    let (decision, shadow) = with_shadow::decide(
-                        self, request, members, maker, late, loads, now, binding, stepped,
+                    let shadow = with_shadow::decide(
+                        self, request, members, maker, late, loads, now, binding, stepped, room,
                     );
                     *said = shadow.map(Beside::Shadow);
-                    return decision;
+                    return;
                 }
                 Second::Shadow(None) | Second::Canary(_, None) => {}
             }
@@ -2935,7 +2959,8 @@ impl Loaded<'_, '_> {
             loads,
             now,
             stepped.whole(single::WithoutShadow),
-        )
+            room,
+        );
     }
 
     /// The whole decision of the plain single request `made` states, with
@@ -3005,8 +3030,24 @@ impl Loaded<'_, '_> {
         let read = self.loads_read(made);
         let (loads, late) = (read.snapshot(), Some(made));
         let unmade = single::Unmade;
-        let decision = single::decide(self, &mut request, members, made, late, loads, now, unmade);
-        single::issued_bare(self, decision, &request, made, now, whole);
+        // The answer is built in the caller's room, around the room of its
+        // decision, as a pair's is: the decision is written there once,
+        // where it is made, and its issue reads it there.
+        let (answer, _) = whole.insert((pair::unanswered(), false));
+        let room = &mut answer.decision;
+        single::decide(
+            self,
+            &mut request,
+            members,
+            made,
+            late,
+            loads,
+            now,
+            unmade,
+            room,
+        );
+        debug_assert!(written(&answer.decision), "{UNWRITTEN_ROOM}");
+        single::issued_bare(self, answer, &request, made, now);
         sample::whole(self, made, &request, now, whole.as_ref(), None);
     }
 
@@ -3140,7 +3181,7 @@ impl Loaded<'_, '_> {
     /// call's walk reads that worker no second time.
     ///
     /// A single request that call made holds no lease
-    /// ([`single::unleased`]) under a document where a count of sends is
+    /// ([`single::unleased_in`]) under a document where a count of sends is
     /// all that takes a word of a lease: its placement owes its send.
     ///
     /// A made single request that a limit of tokens charged keeps its
@@ -3380,22 +3421,35 @@ impl Loaded<'_, '_> {
                 // making is lent what that lookup answered: the word is
                 // stated over the facts made, and ends behind the decision.
                 let lending = lent_at.map(|at| self.lend_made(at, &request));
-                let decision =
-                    self.decide_made(maker, late, NoAsker, &mut request, members, now, &mut said);
+                // The answer is built in the caller's room, around the room
+                // of its decision, as a pair's is: the pass lends that room
+                // down the request's road, the decision is written there
+                // once, where it is made, and its issue reads it there. As
+                // this arm's value the decision was copied into that room.
+                let (answer, _) = whole.insert((pair::unanswered(), later));
+                let room = &mut answer.decision;
+                self.decide_made(
+                    maker,
+                    late,
+                    NoAsker,
+                    &mut request,
+                    members,
+                    now,
+                    &mut said,
+                    room,
+                );
                 drop(lending);
+                debug_assert!(written(&answer.decision), "{UNWRITTEN_ROOM}");
                 // What the decision left beside itself is settled behind
                 // the lease's issue: what a shadow said is counted there,
                 // and a request that a limit of tokens charged keeps its
                 // lease.
                 if let Some(said) = said {
-                    let decided = with_shadow::issued(self, decision, &request, now, said);
-                    *whole = Some((decided, later));
+                    with_shadow::issued(self, answer, &request, now, said);
                     sample::whole(self, maker, &request, now, whole.as_ref(), Some(said));
                     return Ok(None);
                 }
-                // Issued where it stands, and written into its caller's
-                // room once: as this arm's value the decision was copied
-                // out of the arm, into its outcome and into that room.
+                // Issued where it stands.
                 //
                 // The decision of a request the engine's own call made
                 // (`late`) goes into a placement and nowhere else, as the
@@ -3411,9 +3465,9 @@ impl Loaded<'_, '_> {
                 // ([`made::Dated`]): the placement's send reads them there.
                 if let Some(made) = late.filter(|_| self.document.owes_sends_alone) {
                     made.dated.keep(now, request.facts.now_micros);
-                    single::unleased(decision, later, whole);
+                    single::unleased_in(answer);
                 } else {
-                    single::issued_into(self, decision, &request, now, later, whole);
+                    single::issued_in(self, answer, &request, now);
                 }
                 sample::whole(self, maker, &request, now, whole.as_ref(), None);
                 return Ok(None);

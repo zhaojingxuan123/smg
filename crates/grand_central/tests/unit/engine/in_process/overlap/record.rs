@@ -29,6 +29,7 @@ fn a_naming_over_a_list_of_no_worker_asks_for_no_hashes() {
     let bed = Bed::new(affinity, preset("cache_aware"), 0);
     let empty = PromptHashes::default();
     let asked = Cell::new(0);
+    let mut decision = undecided();
     decide_hashed::<Never>(
         &bed.affinity,
         &bed.pool,
@@ -47,7 +48,9 @@ fn a_naming_over_a_list_of_no_worker_asks_for_no_hashes() {
         &|_, _, _| None,
         Instant::now,
         |_, _| shed(),
+        &mut decision,
     );
+    assert!(written(&decision), "{UNWRITTEN_ROOM}");
     assert_eq!(asked.get(), 0, "the prompt's hashes are not asked for");
     let standing = bed.pool.table.load();
     let table = standing.as_deref().expect("the list's table");

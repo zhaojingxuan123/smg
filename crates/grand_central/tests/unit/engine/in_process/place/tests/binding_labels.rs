@@ -17,7 +17,7 @@ use super::{
     *,
 };
 use crate::engine::{
-    framework::{DecisionScope, Scratch},
+    framework::{undecided, DecisionScope, Scratch},
     in_process::{binding_labels as labels_road, single::Unstepped},
     view::{Constraints, PoolFacts},
 };
@@ -523,7 +523,8 @@ fn a_labelled_bindings_request_is_given_back_as_it_was_made() {
     for seed in 0..6 {
         let maker = asked(seed);
         let (mut request, mut said) = (asked(seed), None);
-        let decision = labels_road::decide(
+        let mut decision = undecided();
+        labels_road::decide(
             own,
             &mut request,
             members,
@@ -533,13 +534,15 @@ fn a_labelled_bindings_request_is_given_back_as_it_was_made() {
             now,
             &mut said,
             Unstepped,
+            &mut decision,
         );
         let at = first(decision);
         assert!(matches!(at, Some(0 | 1 | 4)), "{at:?}");
         assert_eq!(request.constraints.places, None);
 
         request.constraints.places = Some(&stated);
-        let decision = labels_road::decide(
+        let mut decision = undecided();
+        labels_road::decide(
             own,
             &mut request,
             members,
@@ -549,6 +552,7 @@ fn a_labelled_bindings_request_is_given_back_as_it_was_made() {
             now,
             &mut said,
             Unstepped,
+            &mut decision,
         );
         assert_eq!(first(decision), Some(1));
         assert_eq!(request.constraints.places, Some(&stated[..]));

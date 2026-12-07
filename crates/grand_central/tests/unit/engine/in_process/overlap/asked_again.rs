@@ -52,7 +52,8 @@ impl Bed {
     ) -> Asked {
         let passes = |holder: &AffinityHolder| !refused.contains(&holder.row);
         let (asks, tests) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-        let decision = decide_hashed::<Twice>(
+        let mut decision = undecided();
+        decide_hashed::<Twice>(
             &self.affinity,
             &self.pool,
             &self.spec,
@@ -90,7 +91,9 @@ impl Bed {
                     Decision::again_under(0)
                 }
             },
+            &mut decision,
         );
+        assert!(written(&decision), "{UNWRITTEN_ROOM}");
         assert!(decision.pick().is_none(), "the last ask is decided");
         (asks.into_inner(), tests.into_inner())
     }

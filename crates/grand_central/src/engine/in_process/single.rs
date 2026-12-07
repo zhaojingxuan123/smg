@@ -1058,9 +1058,12 @@ where
 /// document takes the issue too and the document keeps no sample, nothing
 /// reads the best rows of its trace, and the run reads none
 /// ([`records::Live::unread`]).
+///
+/// The decision is written into `room`, which the keeper of the request's
+/// answer lends, and each function of this road reads it there.
 #[expect(
     clippy::too_many_arguments,
-    reason = "a made request, its list, its maker and the request its call made, the loads, the instant and the whole decision"
+    reason = "a made request, its list, its maker and the request its call made, the loads, the instant, the whole decision and its room"
 )]
 pub(super) fn decide(
     own: Loaded<'_, '_>,
@@ -1071,17 +1074,20 @@ pub(super) fn decide(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     whole: impl WholeDecision,
-) -> Decision {
+    room: &mut Decision,
+) {
     let spec = &own.document.spec;
     let cx = request.constraints;
     // These two declines are stated a second time where a labelled
     // binding's request is left no place (`names_the_shed`, in
     // `binding_labels`): a decline added here is stated there too.
     if cx.subset_hint.is_some() {
-        return declined(own, request, SUBSET_HINT);
+        *room = declined(own, request, SUBSET_HINT);
+        return;
     }
     if !cx.wire_modes.is_empty() && !cx.wire_modes.contains(members.wires()) {
-        return declined(own, request, WIRES);
+        *room = declined(own, request, WIRES);
+        return;
     }
     let records = members.records(spec, &own.clock);
     // The calling thread's list of places, where the request states a
@@ -1099,7 +1105,8 @@ pub(super) fn decide(
             }
             Err(unmet) => {
                 MEETING.set(meeting.unwrap_or_default());
-                return shed(own, request, ShedReason::NoEndpoints, unmet.stage());
+                *room = shed(own, request, ShedReason::NoEndpoints, unmet.stage());
+                return;
             }
         }
     };
@@ -1152,35 +1159,33 @@ pub(super) fn decide(
         let engine = spec.engine();
         engine.every_retry_turns() && records.turns_a_retry(engine, members.workers(), cx)
     };
-    let decision = if facts.tried.is_empty()
-        || !(records.has_ranks() || (turns_retries(&whole) && turned()))
-    {
+    if facts.tried.is_empty() || !(records.has_ranks() || (turns_retries(&whole) && turned())) {
         by_facts::<false, _>(
-            own, members, records, &live, facts, cx, maker, late, now, whole,
-        )
+            own, members, records, &live, facts, cx, maker, late, now, whole, room,
+        );
     } else {
         retried(
-            own, members, records, &live, facts, cx, maker, late, now, whole,
-        )
-    };
+            own, members, records, &live, facts, cx, maker, late, now, whole, room,
+        );
+    }
     if let Some(meeting) = meeting {
         MEETING.set(meeting);
     }
-    decision
 }
 
 /// [`decide`]'s decision by the facts handed, which are the request's own
 /// or a retry's ([`retried`]): by the rows the key names where they answer,
-/// and else the whole decision, run as `whole` states.
+/// and else the whole decision, run as `whole` states. It is written into
+/// `room`, as [`decide`] is lent it.
 ///
 /// A pin the keyed entry followed is the answer either way. Where its rule
-/// keeps it from the profile ([`lease_events::stages_hear`]) it is returned
+/// keeps it from the profile ([`lease_events::stages_hear`]) it is written
 /// as it stands. Where it is the profile's own it is handed through the
 /// lookup that names a request's holders ([`handed_on`]), so its prompt is
 /// handed on as behind any pick, and by the rule's word a followed pin is
 /// recorded the same on both its paths. A request that is named no holder
 /// ([`WholeDecision::rows`]) has no such lookup: an answer made ahead for
-/// it is returned as it stands, as its whole pass's pick is.
+/// it is written as it stands, as its whole pass's pick is.
 ///
 /// A form behind a step is asked no key's rows ahead. Where the form it
 /// wraps is keyed it asks them itself, behind its step
@@ -1188,7 +1193,7 @@ pub(super) fn decide(
 /// both roads that ask it. Inside the lookup the entry reads the request's
 /// facts as they stood ahead of the naming, and the lookup hands its
 /// answer on as it hands the whole pass's pick. On the road that asks no
-/// lookup its answer is returned as it stands, as the whole pass's pick is
+/// lookup its answer is written as it stands, as the whole pass's pick is
 /// there. A followed pin so leaves what the whole pass's pin left on each
 /// road.
 ///
@@ -1210,7 +1215,7 @@ pub(super) fn decide(
 #[inline(always)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "a decision's inputs, the request's maker, the request its call made, the decision's instant and the whole decision"
+    reason = "a decision's inputs, the request's maker, the request its call made, the decision's instant, the whole decision and its room"
 )]
 fn by_facts<const RETRY: bool, W: WholeDecision>(
     own: Loaded<'_, '_>,
@@ -1223,7 +1228,8 @@ fn by_facts<const RETRY: bool, W: WholeDecision>(
     late: Option<&Made<'_, '_>>,
     now: Instant,
     mut whole: W,
-) -> Decision {
+    room: &mut Decision,
+) {
     let spec = &own.document.spec;
     let (engine, workers) = (spec.engine(), members.workers());
     // The rows the request is named its holders from: a constant under
@@ -1253,7 +1259,9 @@ fn by_facts<const RETRY: bool, W: WholeDecision>(
         // holder, a pin or a ring's walk: its whole pass keeps nothing
         // either. The form says that word, a constant under every form but
         // the three that say their request's own.
-        Some(keyed) if rows == 0 || !lease_events::stages_hear(&keyed, Side::Single) => keyed,
+        Some(keyed) if rows == 0 || !lease_events::stages_hear(&keyed, Side::Single) => {
+            *room = keyed;
+        }
         // A pin that is the profile's own goes through the same lookup with
         // its answer made: through the table of a later set of rows here,
         // for a request that is named its holders from one.
@@ -1271,9 +1279,10 @@ fn by_facts<const RETRY: bool, W: WholeDecision>(
             || now,
             leaves,
             keyed,
+            room,
         ),
         Some(keyed) => handed_on(
-            own, members, records, facts, maker, late, keyed, leaves, now,
+            own, members, records, facts, maker, late, keyed, leaves, now, room,
         ),
         // No binding of the phase reads who holds a prompt: the whole pass,
         // asked here. The lookup below asks the same first, but its call
@@ -1289,8 +1298,9 @@ fn by_facts<const RETRY: bool, W: WholeDecision>(
                 "a phase's needs hold the needs of each of its decisions"
             );
             // A retry's instance asks the records' decision of a retry,
-            // under a form that says so. Both words are constants.
-            if RETRY && turns_retries(&whole) {
+            // under a form that says so. Both words are constants. The
+            // pass answers a value, written into the room here.
+            *room = if RETRY && turns_retries(&whole) {
                 records::decide_retried(engine, records, workers, live, facts, cx)
             } else if W::KEYED_BEHIND {
                 // A form that asks a key's rows behind its step is handed
@@ -1313,7 +1323,7 @@ fn by_facts<const RETRY: bool, W: WholeDecision>(
                 // constant of the form, so no other form holds a test of
                 // it or a call for it here.
                 whole.decide(engine, records, workers, live, facts, cx)
-            }
+            };
         }
         // A profile whose stages read who holds the prompt is named its
         // rows from the gateway's own data, at the decision's instant
@@ -1360,7 +1370,8 @@ fn by_facts<const RETRY: bool, W: WholeDecision>(
                         whole.decide_keyed(engine, records, workers, live, facts, cx, entry)
                     }
                 },
-            )
+                room,
+            );
         }
         None => {
             let named = (rows, W::BY_REQUEST);
@@ -1399,7 +1410,8 @@ fn by_facts<const RETRY: bool, W: WholeDecision>(
                         whole.decide(engine, records, workers, live, facts, cx)
                     }
                 },
-            )
+                room,
+            );
         }
     }
 }
@@ -1447,7 +1459,8 @@ fn looked_up<A: overlap::Again>(
     now: Instant,
     (rows, by_request): (u16, bool),
     decide: impl FnMut(&mut RequestFacts<'_>, bool) -> Decision,
-) -> Decision {
+    room: &mut Decision,
+) {
     let spec = &own.document.spec;
     let (engine, workers) = (spec.engine(), members.workers());
     overlap::decide_hashed::<A>(
@@ -1487,7 +1500,8 @@ fn looked_up<A: overlap::Again>(
         },
         || now,
         decide,
-    )
+        room,
+    );
 }
 
 /// The holder test's word on a head none of whose named `holders` passes
@@ -1538,7 +1552,7 @@ fn refused(
 /// A pin the keyed entry followed that is the profile's own
 /// ([`lease_events::stages_hear`]), handed through the lookup that names a
 /// request's holders ([`overlap::decide`]) with `keyed`, its answer, in the
-/// whole decision's place. The lookup returns that answer as it was handed:
+/// whole decision's place. The lookup writes that answer as it was handed:
 /// no stage is asked again and no row is written for a decision's pass.
 /// Where the profile's stages read who holds the prompt, the lookup does
 /// behind this answer what it does behind any pick. It states in the pick
@@ -1557,7 +1571,7 @@ fn refused(
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the list and its records, the request's facts, its maker and the request its call made, the answer, the leaves read ahead of it and the decision's instant"
+    reason = "the list and its records, the request's facts, its maker and the request its call made, the answer, the leaves read ahead of it, the decision's instant and its room"
 )]
 fn handed_on(
     own: Loaded<'_, '_>,
@@ -1569,7 +1583,8 @@ fn handed_on(
     keyed: Decision,
     leaves: u64,
     now: Instant,
-) -> Decision {
+    room: &mut Decision,
+) {
     let spec = &own.document.spec;
     overlap::decide_behind(
         &own.affinity,
@@ -1585,7 +1600,8 @@ fn handed_on(
         || now,
         leaves,
         keyed,
-    )
+        room,
+    );
 }
 
 /// A retry's decision, out of line: over a list where an engine holds
@@ -1610,7 +1626,7 @@ fn handed_on(
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "a decision's inputs, the request's maker, the request its call made, the decision's instant and the whole decision"
+    reason = "a decision's inputs, the request's maker, the request its call made, the decision's instant, the whole decision and its room"
 )]
 fn retried(
     own: Loaded<'_, '_>,
@@ -1623,7 +1639,8 @@ fn retried(
     late: Option<&Made<'_, '_>>,
     now: Instant,
     whole: impl WholeDecision,
-) -> Decision {
+    room: &mut Decision,
+) {
     let tried = PoolRecords::tried_engines([records], facts.tried, || TRIED.take());
     let mut widened = RequestFacts {
         tried: tried.as_deref().unwrap_or(facts.tried),
@@ -1633,7 +1650,7 @@ fn retried(
     // retry's copy: the word names the facts it was stated for, and the
     // copy's are others.
     let _lending = own.document.spec.engine().lend_on(facts, &widened);
-    let decision = by_facts::<true, _>(
+    by_facts::<true, _>(
         own,
         members,
         records,
@@ -1644,12 +1661,12 @@ fn retried(
         late,
         now,
         whole,
+        room,
     );
     facts.now_micros = widened.now_micros;
     if let Some(tried) = tried {
         TRIED.set(tried);
     }
-    decision
 }
 
 /// The constraints a request that states a hard demand is decided under
@@ -1790,48 +1807,36 @@ pub(super) fn issued(
     }
 }
 
-/// [`issued`] for the decision of a request that a limit of tokens charged
-/// ([`Beside::Kept`](super::with_shadow::Beside::Kept)): its
+/// [`issued_in`] for the decision of a request that a limit of tokens
+/// charged ([`Beside::Kept`](super::with_shadow::Beside::Kept)): its
 /// pick is issued a lease whatever the document hears of one
 /// ([`leased_by`]). The end of that lease trues the limits up, behind the
 /// door that tells a lease of such a document out of line. The stages hear
 /// the issue where the document takes it, as of any pick.
 pub(super) fn issued_kept(
     own: Loaded<'_, '_>,
-    decision: Decision,
+    answer: &mut DecideOutcome,
     request: &Request<'_>,
     now: Instant,
-) -> DecideOutcome {
-    let lease = leased_by::<true>(own, &decision, request, now);
-    DecideOutcome {
-        decision,
-        lease,
-        decode_session: Session::NONE,
-    }
+) {
+    answer.lease = leased_by::<true>(own, &answer.decision, request, now);
 }
 
-/// [`issued`], written into `whole` beside `later`, the room the caller of
-/// the pass keeps for its whole decision. The decision is written there
-/// first and once, and its lease is issued over it where it stands
-/// ([`leased`]): a stage that takes the issue is handed it there. Handed
-/// back as a value it was written three times, out of the arm that
-/// decided it, into its outcome and into that room.
+/// [`issued`] for a decision that stands in `answer`, the room the caller
+/// of the pass keeps for its whole decision. The pass lends the room of
+/// that answer's decision down the request's road, so the decision is
+/// written there once, where it is made, and its lease is issued over it
+/// where it stands ([`leased`]): a stage that takes the issue is handed it
+/// there. Handed back as a value it was written three times, out of the
+/// arm that decided it, into its outcome and into that room.
 #[inline(always)]
-pub(super) fn issued_into(
+pub(super) fn issued_in(
     own: Loaded<'_, '_>,
-    decision: Decision,
+    answer: &mut DecideOutcome,
     request: &Request<'_>,
     now: Instant,
-    later: bool,
-    whole: &mut Option<(DecideOutcome, bool)>,
 ) {
-    let decided = DecideOutcome {
-        decision,
-        lease: None,
-        decode_session: Session::NONE,
-    };
-    let (decided, _) = whole.insert((decided, later));
-    decided.lease = leased(own, &decided.decision, request, now);
+    answer.lease = leased(own, &answer.decision, request, now);
 }
 
 /// The lease `decision`'s pick is issued, due a dispatch's time behind
@@ -1919,8 +1924,9 @@ fn leased_by<const KEPT: bool>(
 /// load limits take its send by its worker.
 ///
 /// Under any other document the decision is issued as every whole
-/// decision is. Either way it is written into `whole`, the room its
-/// caller keeps, once and with no later decode ([`issued_into`]).
+/// decision is. Either way it stands in `answer`, the room its caller
+/// keeps, where its road wrote it once, with no later decode
+/// ([`issued_in`]).
 ///
 /// `made` is the request as its call states it. Where the pick is issued
 /// no lease it keeps the decision's instant with the count the bare facts
@@ -1932,49 +1938,57 @@ fn leased_by<const KEPT: bool>(
 #[inline(always)]
 pub(super) fn issued_bare(
     own: Loaded<'_, '_>,
-    decision: Decision,
+    answer: &mut DecideOutcome,
     request: &Request<'_>,
     made: &Made<'_, '_>,
     now: Instant,
-    whole: &mut Option<(DecideOutcome, bool)>,
 ) {
     if !own.document.first_ask.owes_sends_unadmitted {
-        return issued_into(own, decision, request, now, false, whole);
+        return issued_in(own, answer, request, now);
     }
     made.dated.keep(now, request.facts.now_micros);
-    unleased(decision, false, whole);
+    unleased_in(answer);
 }
 
-/// A decision written into `whole` beside `later` with no lease, where the
-/// placement it goes into owes its send: the one over a request's bare
-/// facts ([`issued_bare`]), beside the load limits of an admission too, and
-/// the one over the single request the engine's own call made
-/// ([`Loaded::placed_or`]), under a document where a count of sends is all
-/// that takes a word of a lease ([`InForce::owes_sends_alone`]). A limit's
-/// shed ahead of a charged pick is written here under any document
-/// (`place::charged_made`): a shed is issued no lease. A request made
-/// states in its facts the instant and the size its placement states at its
-/// send, which its lease would carry. The decision states what the worker
-/// holds, which a lease's dispatch reads of it: the placement keeps that
-/// share for its send, and a count that credits a send's remainder takes
-/// the send less it. No binding of such a document states a sessions rule:
-/// one makes the engine's session table take a lease's words.
-///
-/// [`InForce::owes_sends_alone`]: super::document::InForce
+/// A decision written into `whole` beside `later` with no lease: a limit's
+/// shed ahead of a charged pick, under any document
+/// (`place::charged_made`). A shed is issued no lease.
 #[inline(always)]
 pub(super) fn unleased(decision: Decision, later: bool, whole: &mut Option<(DecideOutcome, bool)>) {
-    debug_assert!(
-        decision
-            .pick()
-            .is_none_or(|pick| { pick.session_verdict == SessionVerdict::None && !pick.untold() }),
-        "no binding states a sessions rule where a count of sends alone takes a lease's word"
-    );
     let decided = DecideOutcome {
         decision,
         lease: None,
         decode_session: Session::NONE,
     };
+    unleased_in(&decided);
     *whole = Some((decided, later));
+}
+
+/// A decision that stands in `answer` with no lease, where the placement
+/// it goes into owes its send: the one over a request's bare facts
+/// ([`issued_bare`]), beside the load limits of an admission too, and
+/// the one over the single request the engine's own call made
+/// ([`Loaded::placed_or`]), under a document where a count of sends is all
+/// that takes a word of a lease ([`InForce::owes_sends_alone`]). The answer
+/// was made with no lease, so nothing is written here: a debug build asks
+/// that the decision is one such a document makes. A request made states
+/// in its facts the instant and the size its placement states at its send,
+/// which its lease would carry. The decision states what the worker holds,
+/// which a lease's dispatch reads of it: the placement keeps that share
+/// for its send, and a count that credits a send's remainder takes the
+/// send less it. No binding of such a document states a sessions rule:
+/// one makes the engine's session table take a lease's words.
+///
+/// [`InForce::owes_sends_alone`]: super::document::InForce
+#[inline(always)]
+pub(super) fn unleased_in(answer: &DecideOutcome) {
+    debug_assert!(
+        answer.lease.is_none()
+            && answer.decision.pick().is_none_or(|pick| {
+                pick.session_verdict == SessionVerdict::None && !pick.untold()
+            }),
+        "no binding states a sessions rule where a count of sends alone takes a lease's word"
+    );
 }
 
 #[cfg(test)]

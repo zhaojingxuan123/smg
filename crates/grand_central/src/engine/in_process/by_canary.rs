@@ -149,15 +149,16 @@ impl WholeDecision for ByCanaryApart<'_> {
 /// entry in a tree or a placement map its host lends.
 ///
 /// Nothing is issued here: the caller issues the decision as it issues the
-/// binding's own. `stepped` is the road's word of a step, which the
-/// canary's form runs behind ([`Stepped`]).
+/// binding's own, in `room`, where its road writes it. `stepped` is the
+/// road's word of a step, which the canary's form runs behind
+/// ([`Stepped`]).
 ///
 /// Out of line: the path of a binding that names no canary holds no part
 /// of this one.
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "a made request, its list, its maker and the request its call made, the loads, the instant and the road's word of a step"
+    reason = "a made request, its list, its maker and the request its call made, the loads, the instant, the road's word of a step and the decision's room"
 )]
 pub(super) fn decide<S: Stepped>(
     own: Loaded<'_, '_>,
@@ -168,9 +169,10 @@ pub(super) fn decide<S: Stepped>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     stepped: S,
-) -> Decision {
+    room: &mut Decision,
+) {
     let whole = stepped.whole(ByCanary);
-    single::decide(own, request, members, maker, late, loads, now, whole)
+    single::decide(own, request, members, maker, late, loads, now, whole, room);
 }
 
 /// [`decide`] under a canary whose profile reads a hash ring by a place of
@@ -188,7 +190,7 @@ pub(super) fn decide<S: Stepped>(
 #[inline(never)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the canary's profile, the request its call made, its list, its maker, the loads, the instant and the road's word of a step"
+    reason = "the canary's profile, the request its call made, its list, its maker, the loads, the instant, the road's word of a step and the decision's room"
 )]
 pub(super) fn decide_apart<S: Stepped>(
     own: Loaded<'_, '_>,
@@ -200,10 +202,21 @@ pub(super) fn decide_apart<S: Stepped>(
     loads: Option<&Arc<LoadSnapshot>>,
     now: Instant,
     stepped: S,
-) -> Decision {
+    room: &mut Decision,
+) {
     let stated = made.canary_ring(&own.document.spec, canary);
     let whole = stepped.whole(ByCanaryApart(stated));
-    single::decide(own, request, members, maker, Some(made), loads, now, whole)
+    single::decide(
+        own,
+        request,
+        members,
+        maker,
+        Some(made),
+        loads,
+        now,
+        whole,
+        room,
+    );
 }
 
 #[cfg(test)]
