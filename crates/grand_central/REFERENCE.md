@@ -297,6 +297,11 @@ So do the reads of a host that keeps worker objects, and the worker jobs of a ho
   Every host that holds requests runs `first-fit`, in an entry that states a `starvation_threshold_ms`.
   The policy spec has [the two built orders](docs/policy-spec.md#admissions).
 
+- A placed request put out before its first byte, at an SMG gateway or by the standalone service: `can_preempt` in an entry of an admission's `bands`.
+  Each of the two takes the word, and puts no request out.
+  A Rust program that links the crate runs the word in its own process, for each request that it places through `InProcess::preemptible`.
+  The policy spec has [the word](docs/policy-spec.md#admissions).
+
 - A picker that places by the `sessions` rule on the encode side of an `epd` canary (`canary.profiles.encode`): the validator refuses it by its path.
   A `canary` under `pd-pair` or `epd` in a host whose stage catalog does not say that a later decode is handed its pair's first decision: `StageRegistry::following_first_decisions`.
   An SMG gateway says the word, in the sum of the placing calls: `StageRegistry::asking_by_placing_calls`.

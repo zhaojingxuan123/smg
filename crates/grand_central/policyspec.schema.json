@@ -1591,6 +1591,10 @@
               "type": "null"
             }
           ]
+        },
+        "can_preempt": {
+          "description": "Whether a request of the entry's bands that would wait may put one\nplaced request of a lower band out, where that request has sent no\nbyte of its answer (default `false`). Written `true` only where a\nheld band lies under the entry: with none there, nobody could be put\nout. It acts under `enforce` alone.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,

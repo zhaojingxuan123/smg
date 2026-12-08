@@ -117,7 +117,7 @@ use smg_worker::load::state::LoadSnapshot;
 use super::{
     admitted, binding_labels,
     made::{first_ask, unjudged, Made},
-    overlap,
+    overlap, put_out,
     request::Ticket,
     single,
     tickets::{self, Asked},
@@ -749,12 +749,12 @@ fn step_as<'m>(
                 booked.then_some((part, booked_on)),
             );
         }
-    } else if ticket.is_none() && load_limits.hold().entries.reserves() {
-        // An admission whose entries reserve room is never open by that
-        // word ([`LoadLimits::open`]): its request is judged here, by its
-        // band's own ceiling ([`under_reserve`]). Any other admission reads
-        // the entries' word behind a latch that is not open, and none
-        // where it is.
+    } else if ticket.is_none() && load_limits.hold().entries.banded() {
+        // An admission whose entries reserve room, or may put a request
+        // out, is never open by that word ([`LoadLimits::open`]): its
+        // request is judged here, by its band's own ceiling
+        // ([`under_reserve`]). Any other admission reads the entries' word
+        // behind a latch that is not open, and none where it is.
         let (booked, fits) = under_reserve(load_limits, part, booked_on, keeps, facts.priority);
         if fits {
             return passed(
@@ -763,6 +763,14 @@ fn step_as<'m>(
                 true,
                 booked.then_some((part, booked_on)),
             );
+        }
+        // Under entries that may put a request out, an arrival that does
+        // not fit takes the file's road with that right ([`sought`]): the
+        // one test that a request under a reserve alone pays for it, and
+        // only where it does not fit.
+        if load_limits.hold().entries.puts_out() {
+            let booking = (part, booked_on);
+            return sought(own, load_limits, facts, road, booking, late, asker, now);
         }
     }
     // A request that the call asking a controller hands on with no answer
@@ -820,6 +828,9 @@ fn judged(load_limits: &LoadLimits, part: impl Booked, pools: u8, keeps: bool) -
 /// the step stands in line at each caller, and the hint lays this call's
 /// arm out of the road of a request whose admission reserves nothing, which
 /// holds no instruction of a level.
+///
+/// The request of an admission whose entries may put a placed request out
+/// takes the same arm, and is judged apart ([`under_right`]).
 #[cold]
 #[inline(never)]
 fn under_reserve(
@@ -829,7 +840,27 @@ fn under_reserve(
     keeps: bool,
     band: i32,
 ) -> (bool, bool) {
-    let level = load_limits.hold().entries.level_of(band);
+    // The entries reserve room, or may put a request out, or both: the
+    // step read that as one word. The second kind is judged apart, and a
+    // request under a reserve alone reads its level with no second test
+    // of that word.
+    let entries = &load_limits.hold().entries;
+    if entries.puts_out() {
+        return under_right(load_limits, part, pools, keeps, band);
+    }
+    by_level(load_limits, part, pools, keeps, entries.level_under(band))
+}
+
+/// The judgment of [`under_reserve`] for a request whose band stands at
+/// `level`: behind that level's word of the latch, under its ceiling.
+#[inline(always)]
+fn by_level(
+    load_limits: &LoadLimits,
+    part: Part,
+    pools: u8,
+    keeps: bool,
+    level: usize,
+) -> (bool, bool) {
     if !load_limits.open_at(level) {
         return (false, false);
     }
@@ -839,6 +870,33 @@ fn under_reserve(
     } else {
         judged(load_limits, Under { part, level }, pools, keeps)
     }
+}
+
+/// [`under_reserve`] under entries that may put a placed request out
+/// (`can_preempt`): such an admission is never open by its latch's one
+/// word either. The request is judged by its band's own ceiling, at the
+/// level the entries' reserves give it, and at the highest where none
+/// reserves.
+///
+/// A request that fits is offered to the list of the requests an arrival
+/// may put out ([`put_out::offer`]): it is listed where its host placed it
+/// through the call that takes that wait, and where its band lies under an
+/// entry with the right. Any other request pays the offer's two reads.
+#[cold]
+#[inline(never)]
+fn under_right(
+    load_limits: &LoadLimits,
+    part: Part,
+    pools: u8,
+    keeps: bool,
+    band: i32,
+) -> (bool, bool) {
+    let level = load_limits.hold().entries.level_of(band);
+    let judged = by_level(load_limits, part, pools, keeps, level);
+    if judged.1 {
+        put_out::offer(load_limits, part, pools, band);
+    }
+    judged
 }
 
 /// The step's answer to a request that passes: `booked` is the part that
@@ -1029,6 +1087,59 @@ fn filed<'m>(
             refused(Judged::Closed, reason, ADMISSION_CLOSED, retry_after_secs)
         }
     }
+}
+
+/// The step's road for a first ask that does not fit, under entries that
+/// may put a placed request out (`can_preempt`): the two rows the step
+/// runs behind its judgment, in their order, then the file's road as any
+/// request takes it ([`filed`]), and behind that road what such an arrival
+/// does beside it. Such entries act under `enforce` alone, and the ask
+/// states no ticket: the step's rows of `count-only` and of a ticket
+/// handed back are not this road's.
+///
+/// Where the file filed the request's ticket, the arrival looks for one
+/// request to put out ([`tickets::Tickets::sought`]): an ask that states
+/// no ticket is filed at every ticket the file answers it with. Where the
+/// request passed at the file with its part booked, having not fit at the
+/// step, it is offered to the list as a request that fits at the step is
+/// ([`under_right`]).
+///
+/// Out of line and cold: a request of any other admission runs none of it,
+/// and the file's road holds no instruction of it.
+#[cold]
+#[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what the step hands its file's road: its load limits, its pools, its call's request and its host's word of the asker"
+)]
+fn sought<'m>(
+    own: Loaded<'_, '_>,
+    load_limits: &'m Arc<LoadLimits>,
+    facts: &RequestFacts<'_>,
+    road: u8,
+    booking: (Part, u8),
+    late: Option<&Made<'_, '_>>,
+    asker: Option<&Asker>,
+    now: Instant,
+) -> Step<'m> {
+    // The ask states no ticket: under a host that hears no load report it
+    // is held under no load limit that reads one, as on the step's own
+    // road.
+    if (unjudged(late) || load_limits.hears_no_report()) && load_limits.reads_reports() {
+        return Step::Go;
+    }
+    if road & ENCODERS != 0 && load_limits.unstaffed_on(ENCODERS) {
+        return passed(load_limits, facts, true, None);
+    }
+    let step = filed(own, load_limits, facts, booking, late, asker, now);
+    if let Step::Answer(Decision::Queue(queue)) = &step {
+        own.tickets
+            .sought(queue.ticket, &**load_limits, facts.priority, now);
+    } else if let Step::Booked(_) = &step {
+        let (part, pools) = booking;
+        put_out::offer(load_limits, part, pools, facts.priority);
+    }
+    step
 }
 
 /// The decision of a made single request that `load_limits` hold, the load

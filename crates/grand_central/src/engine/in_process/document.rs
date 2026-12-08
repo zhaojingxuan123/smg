@@ -623,6 +623,18 @@ pub(super) const fn rings_of(words: u8) -> bool {
     words & RINGS != 0
 }
 
+/// The bit of [`InForce::words`] that is set where an admission of the
+/// document may put a placed request out: an entry of its `bands` states
+/// the right, under `enforce`. The engine reads it itself, at the entry
+/// that takes a host's wait.
+const PUTS_OUT: u8 = 0b1000_0000;
+
+/// Whether the byte `words` says that an admission of its document may put
+/// a placed request out ([`InForce::words`]).
+pub(super) const fn puts_out_of(words: u8) -> bool {
+    words & PUTS_OUT != 0
+}
+
 /// The read depth, in block hashes, at or under which a document that
 /// reads a request's estimated uncached tokens is warned of at its start
 /// ([`InForce::warn_of_estimate_depth`]): the default of
@@ -882,6 +894,9 @@ impl InForce {
     /// a ring. Under the feature `follower` the byte holds a sixth word,
     /// which the engine reads itself: the bit `HOLDS`, where the document
     /// may keep a request on a ticket of its host's own.
+    /// The byte's last bit is the engine's own too, under every build:
+    /// [`PUTS_OUT`], where an admission of the document may put a placed
+    /// request out.
     pub(super) fn words(&self) -> u8 {
         let pairing = match self.spec.pairing() {
             Pairing::Off => OFF,
@@ -901,6 +916,9 @@ impl InForce {
         };
         let rings = if self.spec.needs().ring { RINGS } else { 0 };
         let words = pairing | samples | issues | names | rings;
+        let admissions = self.spec.engine().admitted();
+        let puts_out = admissions.is_some_and(|admitted| admitted.puts_out());
+        let words = words | if puts_out { PUTS_OUT } else { 0 };
         #[cfg(feature = "follower")]
         {
             let engine = self.spec.engine();

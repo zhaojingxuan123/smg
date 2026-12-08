@@ -474,6 +474,9 @@ No reserve holds such a ticket back: it is tried against each load limit's whole
 An entry that ages may also state `queue_order`.
 Under `first-fit` the earliest ticket of a band that fits goes where the band's first one does not.
 
+An entry may say `can_preempt: true`.
+A request of its bands that would wait then puts one placed request of a lower band out, before that request's first byte.
+
 The standalone service takes `enforce` too.
 It holds a request for a gateway that says it holds requests, and sheds any other ask where it would be held.
 Such a gateway asks the controller again at the turn the controller tells, with the ticket.
@@ -539,6 +542,7 @@ An entry of `bands` states what the hold keeps for a range of its bands:
 | `reserved_share` | The share of every load limit that bands under the entry leave free, but for a starved ticket, from 0 to under 1. Above 0 only over a held band. | `0` |
 | `starvation_threshold_ms` | The age at which the first waiting ticket of those bands is starved, from 1 to under their longest wait. | Unset: no ageing |
 | `queue_order` | Which waiting ticket of a band goes next: `fifo`, or `first-fit` in an entry that ages. | `fifo` |
+| `can_preempt` | Whether a request of those bands that would wait puts one placed request of a lower band out, before its first byte. `true` only over a held band. | `false` |
 
 - `used` names no value of a request or of a candidate.
   No coefficient is zero, and none is under zero on a `sent.` term.
@@ -621,6 +625,12 @@ An entry of `bands` states what the hold keeps for a range of its bands:
 
 - `queue_order` lists `best-fit`, `smallest-first` and `tenant-fair` too.
   The validator refuses each by its name until a build has it.
+
+- `can_preempt` acts under `enforce` alone, and only on a request whose host waits for that word.
+  A request that was put out is refused with a retry hint of one second.
+
+- An arrival puts one request out, and only where its ticket stands first in its order.
+  The room is not kept for it: the end of the request put out hands the room to the first waiting ticket.
 
 - A limit states one amount at least, of the five.
   A request that states no tenant passes a limit by tenant uncounted, and so does a new tenant past 65,536 of one limit.
@@ -742,7 +752,7 @@ admissions.batch.enabled: an admission that is on, under a host that states no p
 ```
 
 An SMG gateway states each request's band, so it runs such a spec.
-Its metrics endpoint shows what each admission counts: [Admissions](metrics.md#admissions) lists the nine families.
+Its metrics endpoint shows what each admission counts: [Admissions](metrics.md#admissions) lists the ten families.
 
 The standalone service states bands too.
 Its engine's load limits read each publication of its own load monitor, and its metrics page shows the same families.

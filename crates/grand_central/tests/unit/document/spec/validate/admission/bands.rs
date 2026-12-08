@@ -304,18 +304,54 @@ fn an_admission_with_no_load_limit_that_lists_an_entry_is_refused() {
     assert_eq!(refused, bad("admissions.held.bands", "1 entry"));
 }
 
-/// An entry takes no word but its five.
+/// An entry takes no word but its seven.
 #[test]
 fn an_entry_takes_no_unknown_word() {
     let written = json!({
         "apiVersion": "smg.policy/v1",
         "profiles": { "p": { "score": ["least-load"], "pick": "best" } },
         "admissions": { "held": admission(json!({
-            "bands": [{ "priority": { "max": -1 }, "can_preempt": true }]
+            "bands": [{ "priority": { "max": -1 }, "reserved_per_slot": 1 }]
         })) }
     });
     let refused = serde_json::from_value::<PolicySpec>(written).expect_err("an unknown word");
-    assert!(refused.to_string().contains("can_preempt"), "{refused}");
+    assert!(
+        refused.to_string().contains("reserved_per_slot"),
+        "{refused}"
+    );
+}
+
+/// An entry may say that its bands put a placed request of a lower band
+/// out. The word is taken where a held band lies under the entry, as a
+/// reserve is: with none there, nobody could be put out. It asks no other
+/// word of the entry, and the document writes it back only where it is
+/// said.
+#[test]
+fn the_right_to_put_a_request_out_needs_a_held_band_under_its_entry() {
+    // An admission that holds the bands from -50 to 100.
+    let within = |entries: Value| {
+        holding(admission(
+            json!({ "priority": { "min": -50, "max": 100 }, "bands": entries }),
+        ))
+    };
+    let path = "admissions.held.bands[0].can_preempt";
+    let least = json!([{ "priority": { "min": -50, "max": 0 }, "can_preempt": true }]);
+    assert_eq!(refused_field(&within(least)), bad(path, "true"));
+    let above = json!([{ "priority": { "min": -49, "max": 0 }, "can_preempt": true }]);
+    let document = within(above);
+    assert!(document.validate().is_ok());
+    let written = serde_json::to_value(&document.admissions["held"]).expect("JSON");
+    assert_eq!(written["bands"][0]["can_preempt"], json!(true));
+    // Said `false`: taken at the admission's least band, and not written
+    // back.
+    let unsaid = json!([{ "priority": { "min": -50, "max": 0 }, "can_preempt": false }]);
+    let document = within(unsaid);
+    assert!(document.validate().is_ok());
+    let written = serde_json::to_value(&document.admissions["held"]).expect("JSON");
+    assert_eq!(written["bands"][0].get("can_preempt"), None);
+    // Both least bands left open: the entry holds the admission's lowest.
+    let open = json!([{ "priority": { "max": 100 }, "can_preempt": true }]);
+    assert_eq!(refused_field(&banded(open)), bad(path, "true"));
 }
 
 /// An entry's reserve runs from 0 to under 1. The document writes a

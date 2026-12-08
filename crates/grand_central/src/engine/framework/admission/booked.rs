@@ -135,6 +135,14 @@ pub(crate) struct BandEntries {
     /// whole ([`Self::chooses`]), and a turn by one compare
     /// ([`Self::walks`]).
     chosen: u8,
+    /// The entries that may put a placed request of a lower band out
+    /// (`can_preempt`), a bit an entry in the document's order
+    /// ([`Self::putting_out`]).
+    rights: u8,
+    /// Whether an entry reserves a share or states that right
+    /// ([`Self::banded`]): one byte, so the request that reads it behind a
+    /// closed latch reads no second word.
+    banded: bool,
 }
 
 impl Default for BandEntries {
@@ -175,6 +183,8 @@ impl BandEntries {
         reserving: 0,
         factors: [1.0; Self::LEVELS],
         chosen: 0,
+        rights: 0,
+        banded: false,
     };
 
     /// The entries of `listed`, in their order: the first four stand.
@@ -228,6 +238,7 @@ impl BandEntries {
             }
             *factor = 1.0 - reserved;
         }
+        entries.banded = entries.reserving != 0;
         entries
     }
 
@@ -237,6 +248,14 @@ impl BandEntries {
         self.reserving != 0
     }
 
+    /// Whether a request of these entries is judged by its band behind a
+    /// latch that never stands open: an entry reserves a share
+    /// ([`Self::reserves`]) or may put a request out ([`Self::puts_out`]).
+    /// The step reads this one byte for both.
+    pub(crate) const fn banded(&self) -> bool {
+        self.banded
+    }
+
     /// The level of `band`: how many entries that reserve a share lie
     /// wholly over it. A band of the highest level, 0, reads a load limit
     /// whole.
@@ -244,6 +263,12 @@ impl BandEntries {
         if !self.reserves() {
             return 0;
         }
+        self.level_under(band)
+    }
+
+    /// [`Self::level_of`] under entries that reserve a share, as the caller
+    /// read: it asks that word no second time.
+    pub(crate) fn level_under(&self, band: i32) -> usize {
         let floors = self.floors.iter().take(usize::from(self.reserving));
         floors.filter(|&&floor| floor > band).count()
     }
@@ -328,6 +353,58 @@ impl BandEntries {
         self.of_band(band).map_or((QueueOrder::Fifo, 0), |entry| {
             (entry.queue_order, entry.starvation_threshold_ms)
         })
+    }
+
+    /// These entries with their rights: `rights` says of each entry, in
+    /// the document's order, whether it may put a placed request of a
+    /// lower band out (`can_preempt`).
+    pub(crate) fn putting_out(mut self, rights: impl IntoIterator<Item = bool>) -> Self {
+        let listed = rights.into_iter().take(usize::from(self.listed));
+        for (index, right) in listed.enumerate() {
+            self.rights |= u8::from(right) << index;
+        }
+        self.banded |= self.rights != 0;
+        self
+    }
+
+    /// Whether an entry may put a request out. Where none may, the engine
+    /// keeps no list of the requests it placed, and no arrival looks for
+    /// one.
+    pub(crate) const fn puts_out(&self) -> bool {
+        self.rights != 0
+    }
+
+    /// The lowest band of the entry that names `band`, where that entry may
+    /// put a request out: an arrival of `band` may put out a request of a
+    /// band under it. `None` for a band whose entry states no such right,
+    /// and for a band that no entry names.
+    pub(crate) fn right_of(&self, band: i32) -> Option<i32> {
+        let listed = self.entries.iter().take(usize::from(self.listed));
+        let (index, entry) = listed.enumerate().find(|(_, entry)| entry.names(band))?;
+        (self.rights & (1 << index) != 0).then_some(entry.bands.0)
+    }
+
+    /// The entries' bands, the lowest entry first, and how many they are:
+    /// the order a list of placed requests keeps its classes in. No band
+    /// stands in two entries, so the entries stand apart by their lowest
+    /// band.
+    pub(crate) fn ranges(&self) -> ([(i32, i32); Self::MOST], usize) {
+        let listed = usize::from(self.listed);
+        let mut ranges = self.entries.map(|entry| entry.bands);
+        if let Some(stated) = ranges.get_mut(..listed) {
+            stated.sort_unstable_by_key(|&(lowest, _)| lowest);
+        }
+        (ranges, listed)
+    }
+
+    /// The highest of the lowest bands of the entries that may put a
+    /// request out: a request of a band under it may be put out. `None`
+    /// where no entry states the right.
+    pub(crate) fn right_over(&self) -> Option<i32> {
+        let listed = self.entries.iter().take(usize::from(self.listed));
+        let stated = listed.enumerate();
+        let rights = stated.filter(|(index, _)| self.rights & (1 << index) != 0);
+        rights.map(|(_, entry)| entry.bands.0).max()
     }
 
     /// The entries that age, the lowest band's first: the order their
@@ -523,11 +600,46 @@ impl LoadLimits {
     /// tokens left to prefill ([`Booked`]). A part of such load limits moves
     /// them through the same stations, each behind its whole tokens
     /// ([`move_left`]). A part of any other load limits runs what it ran.
+    ///
+    /// Out of line: the body stands in this function once for each kind of
+    /// part, and each caller keeps the one call of it that it had.
+    #[inline(never)]
     pub(crate) fn book(&self, part: impl Booked, pools: u8) -> bool {
+        self.book_where(part, pools, true)
+    }
+
+    /// [`Self::book`] for the ticket that takes the room of a request put
+    /// out: with no word of the latch. The part books where every load
+    /// limit holds with it under its band's ceiling, though a load limit
+    /// stands crossed: one request left, and one enters. The crossing
+    /// stays until its mark, for every other request.
+    ///
+    /// Out of line and cold: only the end of a request that was put out
+    /// asks it.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn book_handed(&self, part: impl Booked, pools: u8) -> bool {
+        self.book_where(part, pools, false)
+    }
+
+    /// [`Self::candidate`] for the room of a request put out: the look
+    /// that [`Self::book_handed`] judges again, with no word of the latch.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn candidate_handed(&self, part: impl Booked, pools: u8) -> bool {
+        self.candidate_where(part, pools, false)
+    }
+
+    /// The one body of a booking: `latched` says whether a crossed load
+    /// limit refuses the part ([`Self::book`]), or is passed over
+    /// ([`Self::book_handed`]). In line at both, each with its word
+    /// settled: the booking of a request reads the latch as it did.
+    #[inline(always)]
+    fn book_where(&self, part: impl Booked, pools: u8, latched: bool) -> bool {
         let whole = part.whole();
         of_pools(&self.tried, pools).for_each(|sums| sums.add(whole));
         move_left(part, &self.left.tried, 1);
-        let open = self.latch.load(Relaxed) & crossed_for(part.level()) == 0;
+        let open = !latched || self.latch.load(Relaxed) & crossed_for(part.level()) == 0;
         let holds = open && self.holds_booked(part, pools, true, true);
         if holds {
             of_pools(&self.booked, pools).for_each(|sums| sums.add(whole));
@@ -567,7 +679,16 @@ impl LoadLimits {
     /// neither road of the rule's two other callers holds a word of it.
     #[inline(never)]
     pub(crate) fn candidate(&self, part: impl Booked, pools: u8) -> bool {
-        let open = self.latch.load(Relaxed) & crossed_for(part.level()) == 0;
+        self.candidate_where(part, pools, true)
+    }
+
+    /// The one body of a look: `latched` says whether a crossed load limit
+    /// refuses the part ([`Self::candidate`]), or is passed over
+    /// ([`Self::candidate_handed`]). In line at both, each with its word
+    /// settled: the look of a turn reads the latch as it did.
+    #[inline(always)]
+    fn candidate_where(&self, part: impl Booked, pools: u8, latched: bool) -> bool {
+        let open = !latched || self.latch.load(Relaxed) & crossed_for(part.level()) == 0;
         open && self.holds_booked(part, pools, true, false)
     }
 
@@ -1092,6 +1213,13 @@ impl Admitted {
     #[cfg(feature = "follower")]
     pub(crate) fn enforces(&self) -> bool {
         self.admissions.iter().any(|of| of.hold.enforce)
+    }
+
+    /// Whether an admission of the document may put a placed request out:
+    /// an entry of its `bands` states the right
+    /// ([`BandEntries::puts_out`]).
+    pub(crate) fn puts_out(&self) -> bool {
+        self.admissions.iter().any(|of| of.hold.entries.puts_out())
     }
 
     /// The bands that the document's admissions which keep a booking hold

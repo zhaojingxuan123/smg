@@ -33,10 +33,10 @@ use super::{
 use crate::{
     document::spec::{
         AdmissionBand, AdmissionLoadLimit, AdmissionMode, AdmissionRateLimit, BindingAdmission,
-        BindingSpec, PolicySpec, SpecError, MAX_ADMISSION_BANDS,
+        BindingSpec, PolicySpec, SpecError, MAX_ADMISSION_BANDS, MAX_ADMISSION_LOAD_LIMITS,
     },
     engine::framework::{
-        admission::{Admitted, BandEntries, BandTerms, Hold, LoadLimitRule},
+        admission::{put_out, Admitted, BandEntries, BandTerms, Hold, LoadLimitRule},
         limits::Limit,
     },
     load::signals::SignalColumn,
@@ -58,6 +58,10 @@ const SECOND_TALLY: &str = "an admission that is on, whose bindings' profiles of
 // The engine keeps as many entries as a document may list: a list that
 // the shape's check takes is held whole, and no entry of it is dropped.
 const _: () = assert!(BandEntries::MOST >= MAX_ADMISSION_BANDS);
+
+// An arrival that may put a request out keeps what it lacks on each load
+// limit of its admission: as many as a document may list.
+const _: () = assert!(put_out::RULES >= MAX_ADMISSION_LOAD_LIMITS);
 
 /// Whether `binding` names the admission `name`.
 fn names(binding: &BindingSpec, name: &str) -> bool {
@@ -248,13 +252,19 @@ pub(super) fn admitted_of(
                 queue_order: entry.queue_order.unwrap_or_default(),
                 reserved_share: entry.reserved_share,
             };
+            let entries = BandEntries::of(admission.bands.iter().map(entry));
+            // An entry's right to put a request out acts where the
+            // admission holds: under `count-only` every request is placed,
+            // and nobody is put out.
+            let rights = admission.bands.iter().map(|entry| entry.can_preempt);
+            let rights = rights.map(|right| right && enforce);
             let hold = Hold {
                 enforce,
                 share: if reads_share { admission.share } else { 1.0 },
                 queue_timeout_ms,
                 queue_size,
                 retry_after_s: (least, most.max(least)),
-                entries: BandEntries::of(admission.bands.iter().map(entry)),
+                entries: entries.putting_out(rights),
             };
             admitted.admit(name, bands, rules, hold, places());
         }

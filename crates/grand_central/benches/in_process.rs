@@ -83,7 +83,11 @@
 //! through its first ticket's band. `--order W` names the order by its
 //! `queue_order` word, in an entry that ages: for one caller's ticket,
 //! and for the callers of `enforced-queue`, which take no `--bands` and
-//! keep the admission's cap and wait. `--reserve 1` has an admission that
+//! keep the admission's cap and wait. `--put-out N` has the admission's
+//! entry of the requests' band let that band put a placed request out
+//! (`can_preempt`), or asks the entry that takes a host's wait for it: the
+//! bench's `waited` file says what each `N` is.
+//! `--reserve 1` has an admission that
 //! holds the requests' band list an entry of `bands` over that band, which
 //! reserves a quarter of every load limit: each request is then judged
 //! under its band's own ceiling. `--reserve 2` has that entry list the
@@ -271,6 +275,8 @@ mod signals;
 mod spans;
 #[path = "in_process/threads.rs"]
 mod threads;
+#[path = "in_process/waited.rs"]
+mod waited;
 #[path = "in_process/worded.rs"]
 mod worded;
 
@@ -2099,6 +2105,10 @@ struct Run {
     /// once ahead of the run, so the workers stand in the admission's pool
     /// (`--admission elsewhere-asked`).
     pooled: bool,
+    /// What the run asks of an admission whose entry lets a band put a
+    /// placed request out (`--put-out`): 0 nothing. The bench's `waited`
+    /// file reads it, and says what each number is.
+    put_out: u8,
     callers: usize,
     /// How many in a hundred of the cell's requests a copy of the cell's
     /// profile decides, as its binding's canary; `0` names none.
@@ -2216,6 +2226,7 @@ fn run() -> Run {
         order: None,
         reserve: 0,
         pooled: false,
+        put_out: 0,
         callers: 1,
         canary: 0,
         cell: Cell::named("round_robin"),
@@ -2315,6 +2326,11 @@ fn run() -> Run {
             "--runtimes" => RUNTIMES.store(number() as u32, Ordering::Relaxed),
             "--overloaded" => run.overloaded = number() != 0,
             "--publish-ms" => run.publish_ms = number(),
+            "--put-out" => {
+                let stated = number();
+                assert!(stated <= 4, "--put-out: 1 to 4, as the `waited` file says");
+                run.put_out = stated as u8;
+            }
             "--refused" => run.refused = pair::Refused::named(&value),
             "--reserve" => {
                 let reserve = number();
@@ -2585,6 +2601,7 @@ fn warm_stack() {
 fn main() {
     let run = run();
     admitted::fits(&run);
+    waited::fits(&run);
     threads::fits(&run);
     // `--lists 2` is a single request's cell's. A pair's cell and an encode
     // request's are run by their own files below, which turn between no
@@ -2766,6 +2783,16 @@ fn main() {
             });
             return;
         }
+        // A turn that puts one request out, under `--put-out 4`: ahead of
+        // the admission's own turn of that run.
+        if let Some(turn) = waited::turn_of(&run) {
+            measure(&run, &host, upkeep, publish, converted, |_| {
+                ask(beside);
+                turn(&host);
+                Some(0)
+            });
+            return;
+        }
         if let Some(turn) = admitted::turn_of(&run) {
             measure(&run, &host, upkeep, publish, converted, |_| {
                 ask(beside);
@@ -2775,6 +2802,22 @@ fn main() {
             return;
         }
         let (rule, ring) = (ruled::stated(&run), place::lent(&host));
+        // The one call through the entry that takes a host's wait, under
+        // `--put-out 2` and `3`.
+        if let Some(listed) = waited::stated(&run) {
+            if listed {
+                measure(&run, &host, upkeep, publish, converted, |_| {
+                    ask(beside);
+                    waited::one::<true>(&host, rule, ring)
+                });
+            } else {
+                measure(&run, &host, upkeep, publish, converted, |_| {
+                    ask(beside);
+                    waited::one::<false>(&host, rule, ring)
+                });
+            }
+            return;
+        }
         if worded::stated(&run) {
             measure(&run, &host, upkeep, publish, converted, |_| {
                 ask(beside);
@@ -3086,6 +3129,8 @@ fn measure(
     if run.unready > 0 {
         print!(" unready={}", run.unready);
     }
+    // A run under `--put-out` says which.
+    print!("{}", waited::word(run));
     // The words a file of its own adds, then the cell's, and the line's end.
     print!("{}{}", admitted::word(run), place::word());
     println!("{}", (run.cell.words)());

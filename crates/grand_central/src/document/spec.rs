@@ -1837,6 +1837,13 @@ pub struct AdmissionBand {
     /// out, it is `fifo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_order: Option<QueueOrder>,
+    /// Whether a request of the entry's bands that would wait may put one
+    /// placed request of a lower band out, where that request has sent no
+    /// byte of its answer (default `false`). Written `true` only where a
+    /// held band lies under the entry: with none there, nobody could be put
+    /// out. It acts under `enforce` alone.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub can_preempt: bool,
 }
 
 /// An admission of a document's `admissions`, which its bindings name: a

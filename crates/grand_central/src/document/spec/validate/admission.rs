@@ -105,6 +105,11 @@ const OTHER_LABELS: &str = "an admission whose bindings of one model state other
 const OTHER_TALLY: &str =
     "an admission whose profiles of one side state another `sent_ttl_ms` or `sent_report_delay_ms`";
 
+/// The word that gives an entry's bands the right to put a placed request
+/// of a lower band out, as an entry of `bands` writes it
+/// ([`AdmissionBand::can_preempt`](crate::document::spec::AdmissionBand::can_preempt)).
+const CAN_PREEMPT: &str = "can_preempt";
+
 /// Which load limits of an admission take the load limit's own term
 /// ([`AdmissionLoadLimit::UNCACHED_TOKENS`]), by its host and by the plans
 /// of the bindings that name it.
@@ -426,8 +431,9 @@ fn check_hold(
 /// entry may state ([`refused_order`]). An entry that states `priority`
 /// alone reads the admission's two and reserves nothing. The entries'
 /// reserves sum under 1, and an entry reserves only where a held band lies
-/// under it. The admission's own range and its cap passed their checks
-/// ahead of this.
+/// under it. It takes the right to put a request out there alone too
+/// ([`CAN_PREEMPT`]). The admission's own range and its cap passed their
+/// checks ahead of this.
 fn check_bands(admission: &Admission, at: &At) -> Result<(), SpecError> {
     let listed = admission.bands.len();
     if listed > MAX_ADMISSION_BANDS {
@@ -471,6 +477,12 @@ fn check_bands(admission: &Admission, at: &At) -> Result<(), SpecError> {
         if entry.reserved_share > 0.0 && least == held.0 {
             let reason = "above 0 only where a held band lies under the entry";
             return Err(at.bad("reserved_share", entry.reserved_share, reason));
+        }
+        // The right puts a request of the held bands under its entry out:
+        // where none lies under it, there is nobody to put out.
+        if entry.can_preempt && least == held.0 {
+            let reason = "`true` only where a held band lies under the entry";
+            return Err(at.bad(CAN_PREEMPT, entry.can_preempt, reason));
         }
         // A ticket ends at its longest wait: a threshold at or over the
         // wait of the entry's bands, its own or the admission's, is an age

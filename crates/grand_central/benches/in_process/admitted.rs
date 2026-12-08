@@ -627,6 +627,9 @@ pub(super) fn named(run: &Run, document: &mut PolicySpec) {
             2 => entries.push(r#"{"priority":{"min":-1,"max":-1},"reserved_share":0.25}"#),
             _ => {}
         }
+        // Under `--put-out` the entry of the requests' band says
+        // `can_preempt`: the bench's `waited` file writes it.
+        entries.extend(super::waited::entry(run));
         if !entries.is_empty() {
             written.push(format!(r#""bands":[{}]"#, entries.join(",")));
         }

@@ -80,6 +80,7 @@ pub mod overlap;
 pub(super) mod pair;
 pub(super) mod place;
 pub(super) mod policy_labels;
+pub(super) mod put_out;
 pub(super) mod request;
 pub(super) mod request_hold;
 mod sample;
