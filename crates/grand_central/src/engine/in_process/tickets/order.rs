@@ -38,10 +38,10 @@ pub(super) type Asks = (i32, Instant, Duration);
 /// or where it leaves the file ([`Self::leave`], [`Self::leave_first`]).
 /// A pushed document and the file's close take out every ticket that
 /// waits no more ([`Self::keep_waiting`]). There is no other way in or
-/// out. Each one is handed the request or the ticket's record. All but
-/// [`Self::leave_first`] come through [`Self::joined`] or [`Self::left`]:
-/// each of the three checks its record in a debug build and runs nothing
-/// else.
+/// out. Each one is handed the request, the ticket's record, or the
+/// file's records. All but [`Self::leave_first`] come through
+/// [`Self::joined`] or [`Self::left`]: each of the three checks its record
+/// in a debug build and runs nothing else.
 ///
 /// `smallest-first` keeps a second order here ([`BySize`]). A ticket of
 /// such a band is filed by its size behind its join, under the same hold
@@ -96,8 +96,8 @@ impl Order {
         Self::left(key, Some(ticket));
     }
 
-    /// The order's first ticket leaves it: `ticket` is its record, where
-    /// the file holds one.
+    /// The order's first ticket leaves it: `tickets` is the file's
+    /// records, which hold the ticket's own where the file holds one.
     ///
     /// The key that leaves is read off the removal. A use of it in every
     /// build changed how the compiler lays the loop of a turn, and each
@@ -107,11 +107,11 @@ impl Order {
     /// the removal ([`BySize::leaves_first`]): no build but a debug one
     /// reads what the removal returns.
     #[inline(always)]
-    pub(super) fn leave_first(&mut self, ticket: Option<&Ticket>) {
-        self.by_size.leaves_first(&self.arrivals, ticket);
+    pub(super) fn leave_first(&mut self, tickets: &FxHashMap<u64, Ticket>) {
+        self.by_size.leaves_first(&self.arrivals, tickets);
         let first = self.arrivals.pop_first();
         debug_assert!(
-            first.is_none_or(|key| Self::own(&key, ticket)),
+            first.is_none_or(|key| Self::own(&key, tickets.get(&key.1))),
             "another band's record"
         );
     }
@@ -165,6 +165,13 @@ impl Order {
     #[inline(always)]
     pub(super) fn first(&self) -> Option<&Key> {
         self.arrivals.first()
+    }
+
+    /// The order's last ticket: the latest of its lowest band. Its band
+    /// says whether a band is the order's last, with no search.
+    #[inline(always)]
+    pub(super) fn last(&self) -> Option<&Key> {
+        self.arrivals.last()
     }
 
     /// Whether no ticket waits.

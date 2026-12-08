@@ -72,43 +72,54 @@ impl BySize {
     }
 
     /// The first ticket of `arrivals` leaves, as [`Self::leaves`] takes
-    /// one: asked ahead of its removal there, with its record where the
-    /// file holds one.
+    /// one: asked ahead of its removal there. `tickets` is the file's
+    /// records, which hold the ticket's own where the file holds one.
     ///
     /// The key is read where it stands, out of line, behind the same one
     /// test. A read of the key that the removal returns, even behind a
     /// test, made every removal of the order of arrival write its key
     /// out: 8 instructions a removal under every order, counted with
-    /// Callgrind.
+    /// Callgrind. The record is read there too, by the key's number: one
+    /// lookup, and only where a ticket waits by size.
     #[inline(always)]
-    pub(super) fn leaves_first(&mut self, arrivals: &BTreeSet<Key>, ticket: Option<&Ticket>) {
+    pub(super) fn leaves_first(
+        &mut self,
+        arrivals: &BTreeSet<Key>,
+        tickets: &FxHashMap<u64, Ticket>,
+    ) {
         if !self.0.is_empty() {
-            self.first_taken_out(arrivals, ticket);
+            self.first_taken_out(arrivals, tickets);
         }
     }
 
-    /// Takes the first ticket of `arrivals` out ([`Self::taken_out`]).
+    /// Takes the first ticket of `arrivals` out, by its record in
+    /// `tickets` ([`Self::taken_out`]).
     #[cold]
     #[inline(never)]
-    fn first_taken_out(&mut self, arrivals: &BTreeSet<Key>, ticket: Option<&Ticket>) {
+    fn first_taken_out(&mut self, arrivals: &BTreeSet<Key>, tickets: &FxHashMap<u64, Ticket>) {
         if let Some(&(band, id)) = arrivals.first() {
-            self.taken_out(band, id, ticket);
+            self.taken_out(band, id, tickets.get(&id));
         }
     }
 
     /// Takes the ticket `id` of `band` out: by the size that its record's
     /// part states, the one it was filed under. Where the file holds no
     /// record of it, and so no size, the ticket goes by its number: a walk
-    /// of the whole order. A ticket that waits under another order is not
-    /// here, and nothing is taken.
+    /// of its band's tickets, from the smallest up. A ticket that waits
+    /// under another order is not here, and nothing is taken.
     #[cold]
     #[inline(never)]
     fn taken_out(&mut self, band: Reverse<i32>, id: u64, ticket: Option<&Ticket>) {
-        match ticket {
-            Some(ticket) => {
-                self.0.remove(&(band, size(ticket.part), id));
+        let key = match ticket {
+            Some(ticket) => Some((band, size(ticket.part), id)),
+            None => {
+                let smallest = (band, u32::MIN, u64::MIN);
+                let of_band = self.0.range(smallest..).take_while(|key| key.0 == band);
+                of_band.copied().find(|key| key.2 == id)
             }
-            None => self.0.retain(|&(of, _, other)| (of, other) != (band, id)),
+        };
+        if let Some(key) = key {
+            self.0.remove(&key);
         }
     }
 
@@ -141,11 +152,15 @@ impl BySize {
     /// Reads the numbers of the band's smallest tickets into `reach`, from
     /// the smallest up, and answers how many it read: the band's reach, 32
     /// at the most ([`REACH`]). Written where the pass keeps them: a read
-    /// copies no list.
+    /// copies no list. One search finds the band's smallest ticket, and the
+    /// read goes on from it while the band lasts: no search finds its end.
     fn read(&self, band: i32, reach: &mut [u64; REACH]) -> usize {
-        let of_band = (Reverse(band), u32::MIN, u64::MIN)..=(Reverse(band), u32::MAX, u64::MAX);
+        let smallest = (Reverse(band), u32::MIN, u64::MIN);
         let mut held = 0;
-        for (kept, &(_, _, id)) in reach.iter_mut().zip(self.0.range(of_band)) {
+        for (kept, &(of, _, id)) in reach.iter_mut().zip(self.0.range(smallest..)) {
+            if of != Reverse(band) {
+                break;
+            }
             *kept = id;
             held += 1;
         }
@@ -199,15 +214,17 @@ impl Chooses for SmallestFirst {
     /// rule of its own, so a larger part may fit where a smaller one does
     /// not.
     ///
-    /// A pass is read again while a ticket took its turn: where the reach
-    /// is read out and one of its tickets went, the band's smallest that
+    /// A pass is read again while a ticket took its turn: where a reach of
+    /// 32 is read out and one of its tickets went, the band's smallest that
     /// wait then are read. So a ticket behind the first 32 comes into
     /// reach as tickets ahead of it go. The tickets that stayed stand
     /// first in that read, in their order: a pass takes tickets out and
     /// files none. Each of them got its answer in this pass, so the read
     /// goes on behind them. A read that gave no turn ends the pass: it
     /// takes 32 looks at the most, and one more for each ticket that took
-    /// its turn. No look reads a clock: the pass asked the band's earliest
+    /// its turn. A read of fewer than 32 ends it too, with no second read:
+    /// it held every ticket of the band that waits, and each got its
+    /// answer. No look reads a clock: the pass asked the band's earliest
     /// ticket its age ahead of the order.
     #[inline(always)]
     fn next<'t>(
@@ -222,7 +239,7 @@ impl Chooses for SmallestFirst {
             if let Some(&id) = read {
                 break id;
             }
-            if self.gave == 0 {
+            if self.gave == 0 || self.held < REACH {
                 return Look::End;
             }
             // The next read goes on behind the tickets that stayed, and
@@ -249,7 +266,7 @@ impl Chooses for SmallestFirst {
         }
     }
 
-    /// A ticket that took its turn has the reach read again behind it.
+    /// A ticket that took its turn has a reach of 32 read again behind it.
     #[inline(always)]
     fn went(&mut self, _: &mut Order, _: Key, booked: bool) {
         self.gave += usize::from(booked);

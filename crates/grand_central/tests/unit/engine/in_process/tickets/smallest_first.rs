@@ -230,7 +230,7 @@ fn a_ticket_that_states_a_part_found_too_large_gets_no_look() {
         assert_eq!(stands(&tickets, id), None, "it does not fit");
     }
     // The small one, and the first of the five: the four behind it state
-    // its part, and so does every ticket of the second read.
+    // its part. The read held six tickets, so no second read follows.
     assert_eq!(looks(&spec) - looked, 2);
 }
 
@@ -259,8 +259,9 @@ fn a_ticket_of_another_part_is_looked_at_behind_one_found_too_large() {
 
 /// A pass is read again while a ticket took its turn: the band's 32
 /// smallest are read, and where one of them went, the 32 smallest that then
-/// wait, until a read gives no turn. So a ticket that fits behind the
-/// band's first 32 goes in the same turn, where tickets ahead of it went.
+/// wait, until a read gives no turn or holds fewer than 32. So a ticket
+/// that fits behind the band's first 32 goes in the same turn, where
+/// tickets ahead of it went.
 #[test]
 fn a_pass_is_read_again_while_a_ticket_took_its_turn() {
     let spec = smallest_first();
@@ -277,9 +278,9 @@ fn a_pass_is_read_again_while_a_ticket_took_its_turn() {
         assert_eq!(stands(&tickets, id), Some(Wait::Now), "it fits");
     }
     assert_eq!(stands(&tickets, first), None, "it does not fit");
-    // 32 looks, then the two behind them and the large one. The third
-    // read holds the large one alone: found too large, it gets no look,
-    // and the read gives no turn.
+    // 32 looks, then the two behind them and the large one. That second
+    // read held three tickets, every one that waited: no third read
+    // follows.
     assert_eq!(looks(&spec) - looked, 35);
 }
 
@@ -385,6 +386,32 @@ fn no_lower_band_goes_where_no_ticket_of_the_first_band_fits() {
     assert_eq!(looks(&spec) - looked, 1, "the first band's one ticket");
 }
 
+/// Behind a band's turn by arrival the next band goes by its own order.
+/// The higher band's one ticket loses the room that its look saw, so its
+/// pass gives it no turn, and it goes by arrival. The lower band's pass
+/// follows: its smallest ticket goes ahead of the two that came first.
+#[test]
+fn behind_a_turn_by_arrival_the_next_band_goes_by_size() {
+    let both = [
+        ((-50, -50), QueueOrder::SmallestFirst),
+        ((-100, -100), QueueOrder::SmallestFirst),
+    ];
+    let spec = ordering(&both);
+    let (tickets, now) = (Tickets::default(), Instant::now());
+    let higher = filed(&tickets, &spec, &of_size(-50, 1, 2), now);
+    let first = filed(&tickets, &spec, &of_size(-100, 2, 6), now);
+    let second = filed(&tickets, &spec, &of_size(-100, 3, 6), now);
+    let small = filed(&tickets, &spec, &of_size(-100, 4, 2), now);
+
+    spec.pool().free.set(3);
+    spec.pool().loses.set(1);
+    wake(&tickets, ADMISSION, MODEL, spec.pool(), now);
+    assert_eq!(stands(&tickets, higher), Some(Wait::Now), "by arrival");
+    assert_eq!(stands(&tickets, small), Some(Wait::Now), "the smallest");
+    assert_eq!(stands(&tickets, first), Some(Wait::Now), "the next one");
+    assert_eq!(stands(&tickets, second), None, "no room is left for it");
+}
+
 /// A ticket that leaves is taken out of the order by size too: 32 smaller
 /// tickets that were given up fill no pass's reach, and the smallest that
 /// waits still goes.
@@ -439,9 +466,10 @@ fn a_ticket_with_no_record_leaves_the_order_by_size_by_its_number() {
         order.sized(key, arrival.part);
     }
 
-    order.leave_first(None);
+    let no_record = FxHashMap::default();
+    order.leave_first(&no_record);
     assert!(!order.by_size().is_empty(), "the second one waits by size");
-    order.leave_first(None);
+    order.leave_first(&no_record);
     assert!(order.by_size().is_empty(), "both left by their numbers");
 }
 
