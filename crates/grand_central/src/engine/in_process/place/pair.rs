@@ -52,13 +52,14 @@
 //! pair across them, and this walk tests no pair again.
 
 use std::{
+    cell::Cell,
     sync::{Arc, OnceLock},
     time::Instant,
 };
 
 use super::{
-    decide, hold_to_rule, raise, ready, sendable, taken_ahead, walk_naming_side, Call, Made,
-    PlaceRequest, Sent, Sides, Unplaced,
+    decide, hold_to_rule, key_verdicts, raise, ready, sendable, states_key_read, taken_ahead,
+    walk_naming_side, Call, Made, PlaceRequest, Sent, Sides, Unplaced,
 };
 use crate::{
     engine::{
@@ -76,36 +77,35 @@ use crate::{
         view::{Role, WorkerId},
         Demands, EncodeLists, PairLists, WorkerLists,
     },
-    tracking::{Encoders, Placement},
+    tracking::{Encoders, KeyRead, Placement},
 };
 
-/// The label of the profile that picked a pair's decode side under the
-/// decision's document: the decode profile of the binding the model of
+/// The profile that picked a pair's decode side under the decision's
+/// document, by position: the decode profile of the binding the model of
 /// `request` resolves to, and that binding's one profile where it names no
 /// other
 /// ([`Engine::decode_profile_of`](crate::engine::framework::Engine::decode_profile_of)).
 /// Where a request's facts choose among the model's pair bindings,
-/// each may name a decode profile of its own: the label is that of the
+/// each may name a decode profile of its own: the profile is that of the
 /// binding `request` takes, found by the facts a binding's match reads
 /// ([`decode_asked`]). It is looked up under a document two pair
 /// bindings of which name a decode profile each for one request, and
 /// under no other: a model that one binding answers for pays nothing for
-/// it. An encode request's pair is labelled so too, under the `epd`
-/// plan. The empty label where no binding matches.
+/// it. An encode request's pair is answered so too, under the `epd`
+/// plan. `None` where no binding matches.
 ///
-/// Drawn into its caller, with [`decode_label_under`]: the lookup by the
+/// Drawn into its caller, with [`decode_ran_under`]: the lookup by the
 /// request stands out of line, so a pair's call holds the one lookup of
-/// its model and nothing else of the label.
+/// its model and nothing else of the profile.
 #[inline(always)]
-fn decode_label<'r, 'a>(
+fn decode_ran<'r, 'a>(
     engine: Loaded<'a, '_>,
     request: &'r PlaceRequest<'a>,
     call: &'r Call,
-) -> &'static str {
+) -> Option<u16> {
     let own = engine.document.spec.engine();
     let position = own.decode_profile_of(request.model);
-    let position = position.or_else(|| decode_asked(engine, request, call));
-    position.map_or("", |position| engine.label_at(position))
+    position.or_else(|| decode_asked(engine, request, call))
 }
 
 /// The profile that picked the decode side of the pair of `request`, by
@@ -136,61 +136,114 @@ fn decode_asked<'r, 'a>(
     spec.engine().decode_profile_by(&asked.matched(spec))
 }
 
-/// [`decode_label`] of a pair that says whether the binding's canary decided
+/// [`decode_ran`] of a pair that says whether the binding's canary decided
 /// it (`canary`: [`under_canary`]): for a pair it decided, the canary's
 /// profile of the decode side
 /// ([`Engine::canary_decode`](crate::engine::framework::Engine::canary_decode)).
 /// Where a request's facts choose among the model's pair bindings, their
-/// canaries may name a decode profile each: the label is that of the
-/// canary of the binding `request` takes ([`canary_label`]). It is looked
+/// canaries may name a decode profile each: the profile is that of the
+/// canary of the binding `request` takes ([`canary_ran`]). It is looked
 /// up under a document two pair bindings of which name one each for one
-/// request, and under no other. An encode request's pair is labelled by it
+/// request, and under no other. An encode request's pair is answered by it
 /// too.
 ///
 /// The lookup of the model is drawn into the caller, and what it leaves
 /// stands out of line: a canary's pair whose model's first binding answers
-/// holds that one lookup and nothing else of the label.
+/// holds that one lookup and nothing else of the profile.
 #[inline(always)]
-pub(super) fn decode_label_under<'r, 'a>(
+fn decode_ran_under<'r, 'a>(
     engine: Loaded<'a, '_>,
     request: &'r PlaceRequest<'a>,
     call: &'r Call,
     canary: bool,
-) -> &'static str {
+) -> Option<u16> {
     let spec = engine.document.spec.engine();
     let named = canary.then(|| spec.canary_decode(request.model)).flatten();
-    match named {
-        Some(at) => engine.label_at(at),
-        None if canary => canary_label(engine, request, call),
-        None => decode_label(engine, request, call),
-    }
+    named.or_else(|| {
+        if canary {
+            canary_ran(engine, request, call)
+        } else {
+            decode_ran(engine, request, call)
+        }
+    })
 }
 
-/// The label of the profile that ran the decode side of the pair of
-/// `request`, which its binding's canary decided, where its model's first
+/// The profile that ran the decode side of the pair of `request`, by
+/// position, which its binding's canary decided, where its model's first
 /// binding answers none
 /// ([`Engine::canary_decode`](crate::engine::framework::Engine::canary_decode)):
 /// the canary's decode profile of the binding `request` takes, found as
 /// [`decode_asked`] finds that binding, by the facts of `call`'s own. No
 /// request is made for it. Where no pair binding takes the request, the
-/// label is [`decode_label`]'s.
+/// profile is [`decode_ran`]'s.
 ///
 /// Cold and out of line, as [`decode_asked`] is: a pair whose model's
 /// first binding answers never comes here.
 #[cold]
 #[inline(never)]
-fn canary_label<'r, 'a>(
+fn canary_ran<'r, 'a>(
     engine: Loaded<'a, '_>,
     request: &'r PlaceRequest<'a>,
     call: &'r Call,
-) -> &'static str {
+) -> Option<u16> {
     let spec = &engine.document.spec;
     let asked = Made::asked(engine, request, call);
     let at = spec.engine().canary_decode_by(&asked.matched(spec));
-    at.map_or_else(
-        || decode_label(engine, request, call),
-        |at| engine.label_at(at),
-    )
+    at.or_else(|| decode_ran(engine, request, call))
+}
+
+/// Names the profile that ran the decode side of the pair `placement`
+/// holds ([`decode_ran_under`]): the side's label
+/// ([`Placement::decode_profile`]), the empty one where no binding
+/// matches, and the side's word on the request's routing key
+/// ([`Placement::key_read`]). One lookup answers both, so the word follows
+/// the label: the canary's profile for a pair its binding's canary
+/// decided, and the profile of the binding `request` takes where a
+/// request's facts choose among the model's pair bindings.
+///
+/// The call that places a pair or an encode request says it behind its
+/// walk: a lookup by the request reads the call, whose records the walk
+/// borrows. `from` is the maker's own cell, as the walk's own word reads
+/// it ([`states_key_read`]): a pair with no key pays one test of it here.
+#[inline(always)]
+pub(super) fn names_decode<'r, 'a>(
+    engine: Loaded<'a, '_>,
+    request: &'r PlaceRequest<'a>,
+    call: &'r Call,
+    canary: bool,
+    from: &Cell<KeyRead>,
+    placement: &mut Placement<'_>,
+) {
+    let ran = decode_ran_under(engine, request, call, canary);
+    placement.decode_profile = Some(ran.map_or("", |at| engine.label_at(at)));
+    let from = from.get();
+    if from != KeyRead::NONE {
+        decode_key_read_into(engine, ran, from, placement);
+    }
+}
+
+/// [`names_decode`] of a request whose key came `from` a source: the
+/// decode side states `from` where the profile that `ran` it picks by
+/// itself, so the side's sessions rule stands over it as an override
+/// ([`Engine::placed_by_rule`](crate::engine::Engine::placed_by_rule)),
+/// and the side's decision carries a verdict of the key
+/// ([`key_verdicts`]), so the rule read it. The first side's word stands
+/// as the walk stated it.
+///
+/// Out of line: a pair with no key holds nothing of it.
+#[inline(never)]
+fn decode_key_read_into(
+    engine: Loaded<'_, '_>,
+    ran: Option<u16>,
+    from: KeyRead,
+    placement: &mut Placement<'_>,
+) {
+    let framework = engine.document.spec.engine();
+    if ran.is_some_and(|at| !framework.placed_by_rule(at)) {
+        placement.decode_key_read_is(from, |decision| {
+            key_verdicts(decision).is_some_and(|(_, decode)| decode)
+        });
+    }
 }
 
 /// Whether the binding's canary decided the pairs of the decision `first`:
@@ -246,7 +299,10 @@ fn side_trees(engine: Loaded<'_, '_>, lists: &PairLists<'_>) -> bool {
 /// request names ([`target::pair`](super::target::pair)).
 ///
 /// The placement names the request's routing value, and the profile of its
-/// decode side by its label ([`decode_label_under`]).
+/// decode side by its label ([`names_decode`]). It states that value's
+/// source for each side whose sessions rule read it: the first side's
+/// where the walk makes it ([`states_key_read`]), and the decode side's
+/// with that side's label.
 ///
 /// The request is made with no block of its prompt hashed where each of the
 /// two lists says that its side may be decided inside a token tree
@@ -338,6 +394,13 @@ pub(super) fn ask<'a, const RULE: bool, const TURNLESS: bool>(
     // any other the decision is asked where the call left it.
     let named = engine.document.spec.engine().seat_flags() & PAIR_CANARIES != 0;
     let canary = named && under_canary(whole.as_ref().map(|(first, _)| first));
+    // The first side's word on the request's key is stated where the walk
+    // makes the placement's guard, off the maker's own cell
+    // ([`states_key_read`]), and the decode side's behind the walk, off
+    // the same cell ([`names_decode`]). The cell is borrowed here, ahead
+    // of the call's own records: the maker borrows the call.
+    let from = &made.key_from;
+    let states = |guard: &mut _| states_key_read(engine, guard, from);
     // A pair's decision is whole: no one pick decides a place of two lists.
     // It is read where the decision wrote it: bound by value, the outcome
     // was copied out of its room once more.
@@ -354,10 +417,12 @@ pub(super) fn ask<'a, const RULE: bool, const TURNLESS: bool>(
     // its placement owes no send of its own.
     let no_send = |_| Encoders::default();
     let missed = &mut call.missed;
-    let placement = walk_naming_side(engine, decided, *later, now, missed, unsent, no_send, held)?;
+    let placement = walk_naming_side(
+        engine, decided, *later, now, missed, unsent, no_send, states, held,
+    )?;
     Ok(placement.map(|mut placement| {
         placement.routing_key = key;
-        placement.decode_profile = Some(decode_label_under(engine, request, call, canary));
+        names_decode(engine, request, call, canary, from, &mut placement);
         // Under a spec a binding of which matches by a request's estimated
         // uncached tokens, the call's one count goes with the pair's lease:
         // its decode decided again states that count and takes none. A

@@ -64,8 +64,8 @@ use std::{
 };
 
 use super::{
-    pair::{self, decode_label_under, sides, under_canary},
-    raise, ready, walk, Call, Made, PlaceRequest, Unplaced,
+    pair::{self, names_decode, sides, under_canary},
+    raise, ready, states_key_read, walk, Call, Made, PlaceRequest, Unplaced,
 };
 use crate::{
     engine::{
@@ -96,7 +96,7 @@ thread_local! {
 /// The placement names the request's routing value, the profile of its
 /// decode side by its label, and each item's encoder. For a pair its
 /// binding's canary took, the label is the canary's profile of the decode
-/// side, as a pair's is ([`decode_label_under`]). Under a spec a binding
+/// side, as a pair's is ([`names_decode`]). Under a spec a binding
 /// of which matches by a request's estimated uncached tokens, the
 /// placement keeps the call's one count for its decode decided again, as
 /// a pair's does.
@@ -201,6 +201,13 @@ fn asked<'a, const RULE: bool, const TURNLESS: bool>(
         let alone = decided.map(|()| (None, dated.get()));
         raise(engine.object, panic, whole, alone);
     }
+    // The first side's word on the request's key is stated where the walk
+    // makes the placement's guard, off the maker's own cell
+    // ([`states_key_read`]), and the decode side's behind the walk, off
+    // the same cell ([`names_decode`]). The cell is borrowed here, ahead
+    // of the call's list of misses: the maker borrows that list.
+    let from = &made.key_from;
+    let states = |guard: &mut _| states_key_read(engine, guard, from);
     decided.map_err(Unplaced::Refused)?;
     // A decision that was made wrote its answer.
     let Some((decided, later)) = &whole else {
@@ -244,16 +251,25 @@ fn asked<'a, const RULE: bool, const TURNLESS: bool>(
     let past_encoder = Cell::new(false);
     // An encode request's pick is always leased: no send is owed apart.
     let (missed, no_send) = (&mut call.missed, |_| Encoders::default());
-    let mut taken = walk(engine, decided, *later, now, missed, no_send, |target| {
-        let (_, down) = read.get_or_init(&encoders);
-        let sides = sides::<RULE>(request, &lists.pair, target, &kept)?;
-        if down.is_empty() {
-            Ok(sides)
-        } else {
-            past_encoder.set(true);
-            Err([None; 2])
-        }
-    });
+    let mut taken = walk(
+        engine,
+        decided,
+        *later,
+        now,
+        missed,
+        no_send,
+        states,
+        |target| {
+            let (_, down) = read.get_or_init(&encoders);
+            let sides = sides::<RULE>(request, &lists.pair, target, &kept)?;
+            if down.is_empty() {
+                Ok(sides)
+            } else {
+                past_encoder.set(true);
+                Err([None; 2])
+            }
+        },
+    );
     call.past_encoder = past_encoder.get();
     let Ok(walked) = &mut taken else {
         return taken;
@@ -268,7 +284,7 @@ fn asked<'a, const RULE: bool, const TURNLESS: bool>(
     // placement is a copy.
     if let Some(placement) = walked {
         placement.routing_key = key;
-        placement.decode_profile = Some(decode_label_under(engine, request, call, canary));
+        names_decode(engine, request, call, canary, from, placement);
         // A decision that placed no item names no encoder, and allocates
         // nothing for one.
         if !workers.is_empty() {
