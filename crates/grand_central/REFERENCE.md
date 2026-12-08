@@ -223,8 +223,8 @@ So do the reads of a host that keeps worker objects, and the worker jobs of a ho
   The validator refuses a source on a binding that the estimate can give a request whose whole prompt finds a binding that does not name the same one, or no binding.
   It names the source's path, in words that name the estimate.
 
-- A `pd-pair` binding beside a match on a prompt size or a priority band in such a document, on the HTTP pair router of an SMG gateway under a controller.
-  No case checks those two there yet: one case places that router's pair by a tenant and by a header.
+- A `pd-pair` binding beside `match.uncached_tokens`, on the HTTP pair router of an SMG gateway under a controller.
+  Beside a match on a tenant, a header, a prompt size or a priority band, two cases place that router's pair.
   Under a controller, the gateway's other cases of either plan beside such a match run on its gRPC routes.
   The stock controller takes either plan beside any request field but `match.uncached_tokens`.
   A host where the engine runs in its own process takes that field too, on a binding of either plan.
