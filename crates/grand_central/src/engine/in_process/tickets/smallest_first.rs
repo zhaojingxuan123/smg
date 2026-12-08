@@ -54,62 +54,19 @@ impl BySize {
         self.0.insert((Reverse(band), size(part), id));
     }
 
-    /// The ticket of `key` leaves the order of arrival, and this one too
-    /// where it waits here: `ticket` is its record, where the file holds
-    /// one ([`Self::taken_out`]).
+    /// Takes the ticket `id` of `band` out, where it leaves the order of
+    /// arrival: by the size that its record's part states, the one it was
+    /// filed under. Where the file holds no record of it, and so no size,
+    /// the ticket goes by its number: a walk of its band's tickets, from
+    /// the smallest up. A ticket that waits under another order is not
+    /// here, and nothing is taken.
     ///
-    /// In line: one test of whether any ticket waits by size, which is all
-    /// that a ticket of any other order pays. The rest stands out of line
-    /// and is handed the key's two words behind the test, so no word of
-    /// its call is laid ahead of it. Its callers ask it ahead of the
-    /// removal from the order of arrival: nothing is kept across that
-    /// call for it.
-    #[inline(always)]
-    pub(super) fn leaves(&mut self, key: &Key, ticket: Option<&Ticket>) {
-        if !self.0.is_empty() {
-            self.taken_out(key.0, key.1, ticket);
-        }
-    }
-
-    /// The first ticket of `arrivals` leaves, as [`Self::leaves`] takes
-    /// one: asked ahead of its removal there. `tickets` is the file's
-    /// records, which hold the ticket's own where the file holds one.
-    ///
-    /// The key is read where it stands, out of line, behind the same one
-    /// test. A read of the key that the removal returns, even behind a
-    /// test, made every removal of the order of arrival write its key
-    /// out: 8 instructions a removal under every order, counted with
-    /// Callgrind. The record is read there too, by the key's number: one
-    /// lookup, and only where a ticket waits by size.
-    #[inline(always)]
-    pub(super) fn leaves_first(
-        &mut self,
-        arrivals: &BTreeSet<Key>,
-        tickets: &FxHashMap<u64, Ticket>,
-    ) {
-        if !self.0.is_empty() {
-            self.first_taken_out(arrivals, tickets);
-        }
-    }
-
-    /// Takes the first ticket of `arrivals` out, by its record in
-    /// `tickets` ([`Self::taken_out`]).
+    /// Out of line, behind the order's one test of whether a ticket waits
+    /// by size ([`Order::leave`], [`Order::leave_first`]): a ticket of any
+    /// other order runs none of it.
     #[cold]
     #[inline(never)]
-    fn first_taken_out(&mut self, arrivals: &BTreeSet<Key>, tickets: &FxHashMap<u64, Ticket>) {
-        if let Some(&(band, id)) = arrivals.first() {
-            self.taken_out(band, id, tickets.get(&id));
-        }
-    }
-
-    /// Takes the ticket `id` of `band` out: by the size that its record's
-    /// part states, the one it was filed under. Where the file holds no
-    /// record of it, and so no size, the ticket goes by its number: a walk
-    /// of its band's tickets, from the smallest up. A ticket that waits
-    /// under another order is not here, and nothing is taken.
-    #[cold]
-    #[inline(never)]
-    fn taken_out(&mut self, band: Reverse<i32>, id: u64, ticket: Option<&Ticket>) {
+    pub(super) fn taken_out(&mut self, band: Reverse<i32>, id: u64, ticket: Option<&Ticket>) {
         let key = match ticket {
             Some(ticket) => Some((band, size(ticket.part), id)),
             None => {

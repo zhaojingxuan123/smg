@@ -1343,22 +1343,25 @@ impl File {
     /// document that lends `room`.
     ///
     /// Ahead of that look the new ticket, of number `id`, is filed by its
-    /// size where an entry of `entries`, the room's own, gives its band's
+    /// size where `every` says that an entry of the room gives its band's
     /// every turn ([`Self::sized`]): the pass reads it there. So the
     /// filing's tail calls this one function out of line, and a ticket
-    /// under any other order pays one test here for it.
+    /// under any other order pays one test here for it. The tail hands
+    /// that one word of the entries, and not the entries: a pointer to
+    /// them, kept for this call, cost every filing two instructions,
+    /// counted with Callgrind.
     #[cold]
     #[inline(never)]
     fn fits_behind(
         &mut self,
         asked: &Asked<'_>,
-        (id, entries): (u64, &BandEntries),
+        (id, every): (u64, bool),
         room: &dyn Room,
         lent: u64,
         now: Instant,
     ) {
-        if entries.every_turn() {
-            self.sized(asked, id, entries);
+        if every {
+            self.sized(asked, id, room.entries());
         }
         if lent != self.under || !room.candidate(asked.part, asked.pools, asked.band) {
             return;
@@ -1857,7 +1860,8 @@ impl Tickets {
         // The filing's pass, under this hold and out of line: a document
         // whose entries all say `fifo` runs none of it.
         if entries.chooses() {
-            file.fits_behind(asked, (id, entries), room, rooms.number(), now);
+            let sized = (id, entries.every_turn());
+            file.fits_behind(asked, sized, room, rooms.number(), now);
         }
         Admitted::Held {
             id,

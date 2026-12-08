@@ -2095,7 +2095,6 @@ Pieces 8 to 13 are proposed with their sections, pieces 8, 11, 12 and 13 are bui
 9. **`first-fit`**, behind the ageing of piece 8.
 
    Built, in the same engine: a queue's word `order`, with `fifo`, `first-fit` and `smallest-first`.
-   No case of the gateway reads `smallest-first` yet.
    Proposed and not built: `best-fit` and `tenant-fair`, each a piece of its own in that engine.
    No case of the gateway reads the word yet, and none asks a controller with it.
 

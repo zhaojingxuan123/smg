@@ -46,9 +46,11 @@ pub(super) type Asks = (i32, Instant, Duration);
 /// `smallest-first` keeps a second order here ([`BySize`]). A ticket of
 /// such a band is filed by its size behind its join, under the same hold
 /// of the file's lock ([`Self::sized`]): a filing under a document whose
-/// entries all say `fifo` reads nothing for it. It leaves by size at
-/// every way out ([`BySize::leaves`], [`BySize::leaves_first`]): one test
-/// there is all that a ticket of any other order pays.
+/// entries all say `fifo` reads nothing for it. A ticket of any other
+/// order pays one test where it leaves: whether a ticket waits by size.
+/// Behind that test a ticket leaves out of line, by rows that take it out
+/// of the second order too ([`Self::leave_sized`],
+/// [`Self::leave_first_sized`]): the two orders stand in step so.
 #[derive(Debug, Default)]
 pub(super) struct Order {
     /// The tickets by band and arrival.
@@ -88,10 +90,24 @@ impl Order {
         self.arrivals.insert(key);
     }
 
-    /// The ticket of `key` leaves the order: `ticket` is its record.
+    /// The ticket of `key` leaves the order: `ticket` is its record. Where
+    /// a ticket waits by size it leaves out of line
+    /// ([`Self::leave_sized`]).
     #[inline(always)]
     pub(super) fn leave(&mut self, key: &Key, ticket: &Ticket) {
-        self.by_size.leaves(key, Some(ticket));
+        if !self.by_size.is_empty() {
+            return self.leave_sized(key, ticket);
+        }
+        self.arrivals.remove(key);
+        Self::left(key, Some(ticket));
+    }
+
+    /// [`Self::leave`] in an order that keeps tickets by size: the ticket
+    /// leaves the second order too ([`BySize::taken_out`]).
+    #[cold]
+    #[inline(never)]
+    fn leave_sized(&mut self, key: &Key, ticket: &Ticket) {
+        self.by_size.taken_out(key.0, key.1, Some(ticket));
         self.arrivals.remove(key);
         Self::left(key, Some(ticket));
     }
@@ -103,17 +119,40 @@ impl Order {
     /// build changed how the compiler lays the loop of a turn, and each
     /// turn paid five instructions, counted with Callgrind. So the record
     /// is checked here, in a debug build alone, as [`Self::left`] checks
-    /// it. The second order reads the first key where it stands, ahead of
-    /// the removal ([`BySize::leaves_first`]): no build but a debug one
-    /// reads what the removal returns.
+    /// it. Where a ticket waits by size the first ticket leaves out of
+    /// line ([`Self::leave_first_sized`]): a turn of any other order pays
+    /// one test for that.
     #[inline(always)]
     pub(super) fn leave_first(&mut self, tickets: &FxHashMap<u64, Ticket>) {
-        self.by_size.leaves_first(&self.arrivals, tickets);
+        if !self.by_size.is_empty() {
+            return self.leave_first_sized(tickets);
+        }
         let first = self.arrivals.pop_first();
         debug_assert!(
             first.is_none_or(|key| Self::own(&key, tickets.get(&key.1))),
             "another band's record"
         );
+    }
+
+    /// [`Self::leave_first`] in an order that keeps tickets by size: the
+    /// first ticket leaves the second order too, by the size that its
+    /// record in `tickets` states ([`BySize::taken_out`]). One lookup
+    /// finds that record, by the key's number.
+    ///
+    /// The key is read where it stands, ahead of the removal. A read of
+    /// the key that the removal returns, even behind a test, made every
+    /// removal of the order of arrival write its key out: 8 instructions
+    /// a removal under every order, counted with Callgrind.
+    #[cold]
+    #[inline(never)]
+    fn leave_first_sized(&mut self, tickets: &FxHashMap<u64, Ticket>) {
+        let Some(&key) = self.arrivals.first() else {
+            return;
+        };
+        let ticket = tickets.get(&key.1);
+        self.by_size.taken_out(key.0, key.1, ticket);
+        self.arrivals.pop_first();
+        Self::left(&key, ticket);
     }
 
     /// Only the tickets that wait still stay, by their records in
@@ -128,7 +167,9 @@ impl Order {
             let waits = ticket.is_some_and(|ticket| ticket.stands == Stands::Waiting);
             if !waits {
                 Self::left(key, ticket);
-                by_size.leaves(key, ticket);
+                if !by_size.is_empty() {
+                    by_size.taken_out(key.0, key.1, ticket);
+                }
             }
             waits
         });
