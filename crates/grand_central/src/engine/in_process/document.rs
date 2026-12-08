@@ -362,6 +362,18 @@ pub(in crate::engine) struct InForce {
     /// ([`super::hold::pair_inside`]): a pair of a document none of whose
     /// load limits reads them pays that one test for the term.
     pub(super) sizes: bool,
+    /// Whether such a load limit stands in an admission that a binding of
+    /// the plan `epd` names
+    /// ([`Engine::sizes_epd`](crate::engine::Engine::sizes_epd)), under a
+    /// document one of whose profiles reads who holds a prompt at the
+    /// prefill phase: no request has an estimate under any other. Read
+    /// once, here. An encode request's ask tests it once, in line
+    /// ([`super::encode`]): an encode request of a document that sizes its
+    /// single requests or its pairs alone pays that one test for the term,
+    /// and runs no row of the sized road. So does one of a document that
+    /// tells two bindings of a model apart by a fact of the request: no
+    /// side of the plan reads who holds a prompt there.
+    pub(super) sizes_encode: bool,
     /// Whether a load limit of an admission of the document that is on
     /// reads the encoders' pool, read once, here. A request that lends
     /// three lists then has the third asked its word
@@ -738,6 +750,7 @@ impl InForce {
         let admits = on.is_some();
         let charges = on.is_some_and(|on| on.has_limits());
         let sizes = on.is_some_and(|on| on.sized());
+        let sizes_encode = sizes && engine.sizes_epd();
         let load_limits_encoders = on.is_some_and(|on| on.reads_encoders());
         let holds_labels = engine.holds_labels();
         let fronts_first_asks = engine.fronts_by_rank()
@@ -788,6 +801,7 @@ impl InForce {
             charges,
             limits_estimate: on.is_some_and(|on| on.takes_estimates()),
             sizes,
+            sizes_encode,
             load_limits_encoders,
             fronts_first_asks,
             samples,

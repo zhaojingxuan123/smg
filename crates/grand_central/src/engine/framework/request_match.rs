@@ -838,6 +838,30 @@ impl Engine {
         entry.is_some_and(|entry| matches!(entry.binding.plan, Plan::Epd { .. }))
     }
 
+    /// Whether a binding of the plan `epd` names an admission that is on,
+    /// one of whose load limits reads the tokens left to prefill
+    /// ([`Admitted::sized_at`]), in a document one of whose profiles reads
+    /// who holds a prompt at the prefill phase. An encode request is sized
+    /// by its estimate under such a binding alone: its decision declines a
+    /// request of any other plan's binding ([`Self::binds_epd`]), a request
+    /// is held by the admission that its own binding names, and one whose
+    /// profile reads no holder has no estimate. A document reads the word
+    /// once, at its build.
+    ///
+    /// [`Admitted::sized_at`]: super::admission::Admitted::sized_at
+    #[cfg(feature = "in-process")]
+    pub(crate) fn sizes_epd(&self) -> bool {
+        let Some(admitted) = self.admitted() else {
+            return false;
+        };
+        let mut bindings = self.bindings.iter().enumerate();
+        self.needs_for_phase(Phase::Prefill).affinity
+            && bindings.any(|(at, entry)| {
+                matches!(entry.binding.plan, Plan::Epd { .. })
+                    && u32::try_from(at).is_ok_and(|at| admitted.sized_at(at))
+            })
+    }
+
     /// The first binding a request of `model` can take at `phase`: the
     /// model's own binding where one takes its every request
     /// ([`Self::entry`]), and else the first that names the model and the
